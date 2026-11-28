@@ -98,7 +98,7 @@ A legacy backend without destination information reports `unknown`.
 A TTS provider or STT gateway supplied without a declared destination also reports `unknown`.
 
 The speaker destination reports a checked class only when the configured URL uses a literal IP address.
-A hostname always reports `unknown`. The health request does not resolve names or contact a provider.
+A hostname always reports `unknown`. Health does not resolve the speaker hostname or contact the speaker provider.
 The constructor's `mode` is a request guard, not a completed address check.
 
 Each speaker request clears the reported class before its address check starts.
@@ -149,7 +149,8 @@ If no voice and its metadata fit, the response does not contain the two voice fi
 
 Piper reports one voice: `en_US-lessac-medium`, with name `Lessac (medium)` and language `en-US`.
 The pinned voice configuration gives language code `en_US`. The health response uses BCP-47 syntax.
-Health does not download models or contact a provider.
+Health does not download Piper models or contact Piper.
+For OpenAI-compatible TTS, a health request can refresh the remote voice list when its cache expires.
 
 ElevenLabs reports its configured voice and uses it as the default.
 Set `ELEVENLABS_VOICE_ID` and `ELEVENLABS_VOICE_LANGUAGE` for the provider factory.
@@ -477,7 +478,9 @@ This is the only correct recovery in this release. It uses new keys and a new da
 4. For each satellite, run the provisioning command with the credential file of the new data directory. Use the device ID that the firmware of that satellite sends as the satellite name. The command makes a new device key and a new access token for that satellite. Do not copy a binding from the previous credential file into the new file.
 5. Use the local procedure with access control to set the new key of each device. Put it in `assist_live_hmac_key` in the external ESPHome `secrets.yaml` of that device. Then build the firmware again and install it on the device.
 6. Start the server with the new data directory. Let only the Home Assistant host connect to the server. The satellites stay disconnected.
-7. In Home Assistant, remove the assist-live entry. For each new access token, add an entry with that token and its satellite. The setup reads the bindings from the server. This release has no flow that changes the token of an entry.
+7. In Home Assistant, use reauthentication to replace the token for the assist-live entry on the same endpoint.
+   The replacement token must give access to all configured satellite keys. A different entry on that endpoint must not use the token.
+   If these conditions do not apply, remove the previous entry. Add an entry for each new access token and its satellite. Setup reads the bindings from the server.
 8. Connect the satellites to the server again.
 
 The new database has no device-event rows and no replay state. The previous keys are not in the new credential file, so the server refuses each message that has a previous key. The records of the previous data directory are not in the new data directory.

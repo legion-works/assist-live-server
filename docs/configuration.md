@@ -92,9 +92,12 @@ The registry uses `cloud` as the conservative class before address resolution. C
 The voice list refresh interval is 60 s. A cached health request sends no HTTP request to the TTS server.
 An expired health refresh has a 100 ms limit. The initial fetch has a 2 s limit.
 
-After an unsatisfactory refresh, the last-known list stays available, so HA can select the configured voice and use its usual fallback.
-Before a satisfactory fetch, the list contains the configured permitted voices, or only the default voice.
-The health response has no field for the age or freshness of this list.
+After an unsatisfactory refresh, the provider keeps the last-known voice list.
+Before a satisfactory fetch, the provider list contains the configured permitted voices, or only the default voice.
+
+HA sees only the voices that fit in the [health response](protocol.md#tts-voices), which shares its byte limit with satellite status entries.
+A caller can request a voice from the provider list by ID if health does not list it.
+The health response has no field for the age or freshness of the list.
 This route supplies no language metadata, so each voice gets the `OPENAI_TTS_LANGUAGE` tag.
 A voice list with the `und` tag does not agree with an HA pipeline language, so HA refuses the TTS step.
 

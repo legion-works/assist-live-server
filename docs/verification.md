@@ -5326,3 +5326,7 @@ On the base version, the client refused two large health responses. The TTS stre
 Changes in a test copy caused failures. These changes removed the health size checks or applied the TTS input deadline after `end`. Other changes hid the replay write fault, committed after the write error, or copied the cookie jar to the WebSocket session.
 
 The follow-up tests found two errors: a stalled TTS provider kept the stream open, and maintenance cleared the replay write fault. The repaired server closes a stalled stream and keeps the replay fault until a signed device event write succeeds. The related checks gave `287 passed`. Removing the audio frame deadline update or clearing the replay fault during maintenance caused test failures.
+
+## Documentation checks for client publication and server behavior
+
+Checked the release, recovery, and health instructions against the current workflow and code. The documentation tests gave `3 passed`.

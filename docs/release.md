@@ -50,7 +50,10 @@ The package check installs it in a new environment without server model dependen
 
 The startup command downloads only `download_plan`. It checks each SHA-256 before an atomic rename.
 Each download has the time and byte limits in [Server configuration](configuration.md#local-only-runtime-paths).
-It also checks files in the cache. A mismatch stops startup.
+It also checks files in the cache. A mismatch stops startup if the configuration selects Parakeet or Piper.
+
+With cloud STT and no Piper, a detector-model fetch or verification error does not stop startup.
+If the detector models are missing or invalid, the server reports STT as unavailable without disabling TTS.
 
 The selected voice stays Lessac. No other bundled package file selects a different voice.
 
@@ -112,9 +115,12 @@ They are not part of the local gate or the CI image check.
 
 ## Client pre-release on PyPI
 
-The manual `publish-client.yml` workflow publishes the version of `client/pyproject.toml` as a client pre-release on PyPI. The published versions are `0.1.0a1` and `0.1.0a2`.
+The manual `publish-client.yml` workflow publishes the version of `client/pyproject.toml` as a client pre-release on PyPI.
+The published versions are `0.1.0a1`, `0.1.0a2`, and `0.1.0a3`.
 It does not publish the server or a container image.
+
 The `build` task checks the client package, asset records, and wheel before publication.
+The workflow builds, uploads, and publishes only the checked wheel, without a source distribution.
 Its PyPI check accepts only HTTP `404` for a missing version. A published version or a different error stops publication.
 
 Only the `publish` task gets `id-token: write`. It uses PyPI trusted publishing without a token or secret.

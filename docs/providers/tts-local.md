@@ -131,7 +131,9 @@ The configured list of permitted voices filters this list. The default voice mus
 The list refreshes a maximum of one time in 60 s, on a health request or a TTS request.
 
 An unsatisfactory refresh keeps the last-known list. Before the first satisfactory fetch, configured voices stay available.
-The health response supplies the voices and default voice, but no list-freshness field.
+The health response reserves space for the default voice and lists only the voices that fit in its byte limit.
+A caller can request a provider voice by ID if the health response does not list it.
+The health response has no list-freshness field.
 
 An optional bearer key comes only from its configured file.
 An empty file is a named configuration error, not a request without a key.

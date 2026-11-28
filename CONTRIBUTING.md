@@ -2,7 +2,9 @@
 
 ## Status
 
-The project is experimental. No release is available.
+The project is experimental. No server package or image release is available.
+PyPI has client pre-releases. Version `0.1.0a3` is available as a wheel.
+
 Keep changes small. Add tests for changed behavior.
 Do not add personal data, secrets, or household recordings.
 
