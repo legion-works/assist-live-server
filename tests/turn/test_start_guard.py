@@ -96,6 +96,17 @@ def test_command_crossing_guard_starts_at_first_voiced_frame():
     assert feed(d, 400, False)[0]["audio_ms"] == 1300
 
 
+def test_vad_half_probability_counts_as_voice_for_onset():
+    d = TurnDetector(
+        vad_probability=lambda audio: 0.5 if np.any(audio) else 0,
+        turn_probability=lambda _: 0,
+    )
+    assert d.push(bytes(416 * 32), "") == []
+    assert d.speech_started_at_ms is None
+    assert d.push(b"\x01\x00" * 4096, "") == []
+    assert d.speech_started_at_ms == 416.0
+
+
 def test_two_hundred_ms_after_guard_is_not_a_command():
     d = detector()
     assert feed(d, 400, False) == []

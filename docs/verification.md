@@ -5312,3 +5312,9 @@ The CI tests gave `23 passed`. `actionlint`, Ruff, and mypy gave exit code 0.
 If table setup does not complete, the replay store closes the connection it opens. A connection from the caller stays open. If the app does not initialize, the server closes its store. The startup command gives exit code 1 and the same error message as before.
 
 The new tests gave `2 failed, 1 passed` before the change. The store and startup test files gave `93 passed` with resource warnings set to errors. Two changes in a test copy caused the two failures again.
+
+## Server behavior checks (2026-11-28 UTC)
+
+Pytest reported `92 passed` with no changes to server behavior.
+The tests gave one failure for each of ten code changes in a test copy.
+The tests check the audio end decision, turn status, voice detection, and OpenAI TTS limits and cleanup.

@@ -242,6 +242,81 @@ def test_end_limit_uses_accepted_audio_prefix(
     assert decision["end_sample"] == len(final_audio[0]) // 2
 
 
+@pytest.mark.parametrize(
+    ("flush_seconds", "tail_accepted"), [(0.45, True), (0.501, False)]
+)
+def test_hard_end_grace_window_is_half_second(
+    monkeypatch, stored_decision, flush_seconds, tail_accepted
+):
+    pcm = b"\x01\x00" * 8192
+    tail = b"\x02\x00" * 388
+    final_audio = []
+    grace = []
+    original_timeout = asyncio.timeout
+
+    def timeout(delay):
+        if delay == audio_gateway.TURN_TIMEOUT:
+            return original_timeout(delay)
+        deadline = asyncio.Timeout(None)
+        grace.append((delay, deadline))
+        return deadline
+
+    monkeypatch.setattr(audio_gateway.asyncio, "timeout", timeout)
+    monkeypatch.setattr(audio_gateway, "MAX_AUDIO_BYTES", len(pcm + tail))
+
+    class Session(ParakeetSession):
+        async def push(self, block):
+            if block == tail:
+                delay, deadline = grace[0]
+                if flush_seconds >= delay:
+                    deadline.reschedule(asyncio.get_running_loop().time())
+                    await asyncio.Future()
+            await super().push(block)
+
+    def final(data):
+        final_audio.append(data)
+        return "final words"
+
+    async def audio():
+        yield pcm + tail
+
+    async def run():
+        gateway = AudioGateway(
+            lambda _: Session(lambda _: "", final),
+            detector_factory=lambda: TurnDetector(
+                vad_probability=lambda _: 1, turn_probability=lambda _: 0
+            ),
+        )
+        return await stored_decision(gateway, audio())
+
+    _, decision = asyncio.run(asyncio.wait_for(run(), HANG_GUARD))
+    expected = pcm + tail if tail_accepted else pcm
+    assert decision["end_sample"] == len(expected) // 2
+    assert decision["reason"] == "hard"
+    assert final_audio == [expected]
+
+
+def test_hard_end_keeps_prior_detector_decision(monkeypatch, stored_decision):
+    pcm = bytes(5000 * 32)
+    monkeypatch.setattr(audio_gateway, "MAX_AUDIO_BYTES", len(pcm))
+
+    async def audio():
+        yield pcm
+
+    async def run():
+        gateway = AudioGateway(
+            lambda _: ParakeetSession(lambda _: "", lambda _: ""),
+            detector_factory=lambda: TurnDetector(
+                vad_probability=lambda _: 0, turn_probability=lambda _: 0
+            ),
+        )
+        return await stored_decision(gateway, audio())
+
+    _, decision = asyncio.run(asyncio.wait_for(run(), HANG_GUARD))
+    assert decision["reason"] == "max_silence"
+    assert decision["end_sample"] == 80000
+
+
 @pytest.mark.parametrize("tail_samples", [388, 512])
 def test_wall_timeout_waits_for_detector_before_flush(gateway_deadline, tail_samples):
     pcm = np.ones(8192, dtype="<i2").tobytes()

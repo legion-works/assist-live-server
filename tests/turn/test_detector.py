@@ -77,6 +77,25 @@ def test_three_conditions(profile):
         assert not detector.candidate(500, probability, "turn on lights")
 
 
+def test_candidate_accepts_exact_probability_threshold():
+    detector = TurnDetector(
+        "safe",
+        vad_probability=lambda audio: float(np.any(audio)),
+        turn_probability=lambda _: 0.8,
+    )
+    partial = "turn on lights"
+    assert detector.push(b"\x01\x00" * 12800, partial) == []
+    assert detector.push(pcm(384), partial) == []
+    assert detector.push(pcm(32), partial) == [
+        {
+            "type": "end_decision",
+            "reason": "early",
+            "audio_ms": 1216.0,
+            "silence_ms": 416.0,
+        }
+    ]
+
+
 def test_early_event_is_terminal_and_chunk_independent():
     def run(chunks):
         d = TurnDetector(
