@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 from dataclasses import replace
 from uuid import uuid7
 
@@ -440,6 +441,36 @@ def test_store_transcript_policy_and_all_written_bytes(
     asyncio.run(run())
     with capsys.disabled():
         print("\nPASS transcript opt-in")
+
+
+@pytest.mark.parametrize("borrowed", [False, True], ids=["owned", "borrowed"])
+def test_replay_schema_failure_preserves_connection_ownership(
+    tmp_path, monkeypatch, borrowed
+):
+    from assist_live_server import replay_store
+
+    path = tmp_path / "timing.db"
+    connection = replay_store.connect(path)
+
+    def deny_create_table(action, table, *_):
+        if action == sqlite3.SQLITE_CREATE_TABLE and table == "replay":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    try:
+        connection.set_authorizer(deny_create_table)
+        monkeypatch.setattr(replay_store, "connect", lambda _: connection)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            replay_store.SQLiteReplayStore(
+                path, connection=connection if borrowed else None
+            )
+        if borrowed:
+            assert connection.execute("SELECT 1").fetchone() == (1,)
+        else:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+                connection.execute("SELECT 1")
+    finally:
+        connection.close()
 
 
 def test_durable_replay_rejects_event_and_previous_boot_after_restart(tmp_path):

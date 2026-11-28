@@ -5306,3 +5306,9 @@ The release checks examine the client wheel and refuse a PyPI version in use.
 The package check installs and imports each wheel in an isolated virtual environment.
 The publication check also requires manual dispatch only, read-only workflow and build permissions, and the PyPI token permission only on the publish job. Three changed copies of the workflow each give a refusal: a token permission on the build job, a token permission at the top level, and a push trigger. Before this check, the three copies gave no refusal: `3 failed`.
 The CI tests gave `23 passed`. `actionlint`, Ruff, and mypy gave exit code 0.
+
+## SQLite connection cleanup at startup
+
+If table setup does not complete, the replay store closes the connection it opens. A connection from the caller stays open. If the app does not initialize, the server closes its store. The startup command gives exit code 1 and the same error message as before.
+
+The new tests gave `2 failed, 1 passed` before the change. The store and startup test files gave `93 passed` with resource warnings set to errors. Two changes in a test copy caused the two failures again.

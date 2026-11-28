@@ -26,10 +26,15 @@ class SQLiteReplayStore:
         self, path: Path, *, connection: sqlite3.Connection | None = None
     ) -> None:
         self.connection = connection if connection is not None else connect(path)
-        self.connection.execute(
-            "CREATE TABLE IF NOT EXISTS replay "
-            "(device TEXT PRIMARY KEY, state TEXT NOT NULL)"
-        )
+        try:
+            self.connection.execute(
+                "CREATE TABLE IF NOT EXISTS replay "
+                "(device TEXT PRIMARY KEY, state TEXT NOT NULL)"
+            )
+        except BaseException:
+            if connection is None:
+                self.connection.close()
+            raise
 
     def load_replay(self, device: str) -> ReplayState | None:
         row = self.connection.execute(

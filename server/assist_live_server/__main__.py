@@ -232,26 +232,28 @@ async def serve() -> None:
         registry = Registry(registry_path)
         registry.save()
     store = SQLiteStore(data / "turns.sqlite3")
-    runner = web.AppRunner(
-        create_app(registry, store, providers=factory), access_log=None
-    )
     try:
-        await runner.setup()
-        host = os.environ.get("ASSIST_LIVE_HOST", "0.0.0.0")
-        port = int(os.environ.get("ASSIST_LIVE_PORT", "8099"))
-        if not 0 <= port <= 65535:
-            raise ValueError("invalid port")
-        site = web.TCPSite(runner, host, port)
-        await site.start()
-        address = runner.addresses[0]
-        print(f"PASS server: listening {address[1]}", flush=True)
-        stop = asyncio.Event()
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, stop.set)
-        await stop.wait()
+        runner = web.AppRunner(
+            create_app(registry, store, providers=factory), access_log=None
+        )
+        try:
+            await runner.setup()
+            host = os.environ.get("ASSIST_LIVE_HOST", "0.0.0.0")
+            port = int(os.environ.get("ASSIST_LIVE_PORT", "8099"))
+            if not 0 <= port <= 65535:
+                raise ValueError("invalid port")
+            site = web.TCPSite(runner, host, port)
+            await site.start()
+            address = runner.addresses[0]
+            print(f"PASS server: listening {address[1]}", flush=True)
+            stop = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, stop.set)
+            await stop.wait()
+        finally:
+            await runner.cleanup()
     finally:
-        await runner.cleanup()
         await asyncio.to_thread(store.close)
 
 

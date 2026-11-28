@@ -4,7 +4,9 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 import select
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +55,37 @@ def environment(tmp_path):
         "ASSIST_LIVE_PORT": "0",
         "DEEPGRAM_API_KEY": "synthetic-password-value",
     }
+
+
+def test_startup_closes_store_when_app_creation_fails(tmp_path, monkeypatch, capsys):
+    from assist_live_server import app
+
+    for name, value in environment(tmp_path).items():
+        if name.startswith("ASSIST_LIVE_"):
+            monkeypatch.setenv(name, value)
+
+    stores = []
+
+    def fail_create_app(registry, store, *, providers):
+        stores.append(store)
+        raise RuntimeError("synthetic app creation failure")
+
+    monkeypatch.setattr(app, "create_app", fail_create_app)
+    monkeypatch.setattr(sys, "argv", ["assist_live_server"])
+    monkeypatch.delitem(sys.modules, "assist_live_server.__main__")
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("assist_live_server", run_name="__main__")
+    captured = capsys.readouterr()
+    (store,) = stores
+    try:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            assert not store.connection.in_transaction
+    except pytest.fail.Exception:
+        store.close()
+        raise
+    assert exit_info.value.code == 1
+    assert captured.out == "FAIL server: startup configuration or model check failed\n"
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize("provider", ["Deepgram", "OpenAI"])
