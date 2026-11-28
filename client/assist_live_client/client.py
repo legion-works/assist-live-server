@@ -57,6 +57,13 @@ def _refuse_status(status: int, message: str) -> Never:
 
 
 class AssistLiveClient:
+    """Connect to an Assist Live server.
+
+    HTTP requests use the supplied session. WebSocket upgrades use only its
+    connector, default headers, and timeout. They do not use its middleware,
+    default proxy, or cookie jar. The client does not close the supplied session.
+    """
+
     def __init__(
         self, url: str, token: str, *, session: aiohttp.ClientSession | None = None
     ) -> None:

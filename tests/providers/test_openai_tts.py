@@ -9,12 +9,14 @@ from contextlib import asynccontextmanager
 from uuid import uuid7
 
 import pytest
-from aiohttp import web
+from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 from assist_live_client.models import TTSAudio, TTSFormat, TTSSentenceEnd
 from assist_live_server.config import ProviderFactory, ServerConfig
 from assist_live_server.providers.tts import provider_names
 from assist_live_server.tts_gateway import TTSGateway
+
+from tests.loop_clock import LoopClock
 
 
 @pytest.fixture(autouse=True)
@@ -1041,6 +1043,137 @@ def test_health_voices_are_filtered_and_cached_with_bounded_refresh(monkeypatch)
                 assert response.status == 200
                 assert len(voice_requests) == 2
                 assert provider.default_voice == "voice-a"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("satellite_count", [1, 100])
+def test_public_health_limits_voice_catalog(monkeypatch, tmp_path, satellite_count):
+    from assist_live_client import AssistLiveClient, TurnOpen
+    from assist_live_server.app import create_app
+    from assist_live_server.auth import Registry
+    from assist_live_server.store import SQLiteStore
+
+    async def run():
+        voices = [*(f"v{i:03d}" + "a" * 124 for i in range(255)), "voice-a"]
+        satellites = [f"s{i:03d}" + "a" * 124 for i in range(satellite_count)]
+        async with speech_server(voices=voices) as (url, requests, _):
+            factory = await configured(monkeypatch, url)
+            assert len(factory.tts_voices) == len(voices)
+            store = SQLiteStore(tmp_path / "voice-turns.sqlite3")
+            registry = Registry()
+            for satellite in satellites:
+                registry.bind(satellite, satellite, b"synthetic-device-secret")
+            registry.add_token("test-token", satellites)
+            try:
+                async with (
+                    TestServer(
+                        create_app(registry, store, providers=factory)
+                    ) as server,
+                    AssistLiveClient(str(server.make_url("/")), "test-token") as client,
+                ):
+                    health = await client.health_capabilities(timeout=5)
+                    assert health.healthy and await client.health(timeout=5)
+                    advertised = {voice.id for voice in health.tts_voices}
+                    assert health.tts_default_voice == "voice-a"
+                    assert "voice-a" in advertised and len(advertised) < len(voices)
+                    assert health.stt_hints_by_satellite is not None
+                    assert satellites[0] in health.stt_hints_by_satellite
+                    assert (satellites[-1] in health.stt_hints_by_satellite) == (
+                        satellite_count == 1
+                    )
+                    turn_id = str(uuid7())
+                    await client.open_turn(
+                        TurnOpen(turn_id, satellites[0], "tts_only", None, None)
+                    )
+                    unlisted = next(
+                        voice for voice in reversed(voices) if voice not in advertised
+                    )
+                    items = [
+                        item
+                        async for item in client.tts_stream(
+                            turn_id, parts("One."), voice=unlisted
+                        )
+                    ]
+                    assert any(isinstance(item, TTSAudio) for item in items)
+                    assert requests == [{"input": "One.", "voice": unlisted}]
+            finally:
+                store.close()
+
+    asyncio.run(run())
+
+
+def test_tts_finishes_after_input_deadline(monkeypatch, tmp_path):
+    from assist_live_client import AssistLiveClient, TurnOpen
+    from assist_live_server import app
+    from assist_live_server.auth import Registry
+    from assist_live_server.store import SQLiteStore
+
+    monkeypatch.setattr(app, "TURN_TIMEOUT", 0.4)
+
+    async def run():
+        clock = LoopClock(monkeypatch)
+        elapsed = 0.0
+        monkeypatch.setattr(
+            asyncio.get_running_loop(), "time", lambda: clock.time() + elapsed
+        )
+        input_ended = asyncio.Event()
+        first_sentence = asyncio.Event()
+        receive = web.WebSocketResponse.receive
+        got_end = False
+
+        async def observe_receive(ws, timeout=None):
+            nonlocal got_end
+            if got_end:
+                input_ended.set()
+            message = await receive(ws, timeout=timeout)
+            if (
+                message.type == WSMsgType.TEXT
+                and json.loads(message.data)["type"] == "end"
+            ):
+                got_end = True
+            return message
+
+        monkeypatch.setattr(web.WebSocketResponse, "receive", observe_receive)
+
+        async def handler(request, count):
+            nonlocal elapsed
+            await input_ended.wait()
+            if count == 2:
+                await first_sentence.wait()
+            elapsed += 0.25
+            return web.Response(body=wav_bytes(pcm=b"\x01\x00" * 1024))
+
+        async with speech_server(handler) as (url, requests, _):
+            factory = await configured(monkeypatch, url)
+            store = SQLiteStore(tmp_path / "tts-turns.sqlite3")
+            registry = Registry()
+            registry.bind("satellite-a", "satellite-a", b"synthetic-device-secret")
+            registry.add_token("test-token", ["satellite-a"])
+            try:
+                async with (
+                    TestServer(
+                        app.create_app(registry, store, providers=factory)
+                    ) as server,
+                    AssistLiveClient(str(server.make_url("/")), "test-token") as client,
+                ):
+                    turn_id = str(uuid7())
+                    await client.open_turn(
+                        TurnOpen(turn_id, "satellite-a", "tts_only", None, None)
+                    )
+                    sentences = []
+                    with clock.stopped():
+                        async with asyncio.timeout(2):
+                            async for item in client.tts_stream(
+                                turn_id, parts("One. Two!")
+                            ):
+                                if isinstance(item, TTSSentenceEnd):
+                                    sentences.append(item.sentence)
+                                    first_sentence.set()
+                    assert sentences == [0, 1]
+                    assert len(requests) == 2
+            finally:
+                store.close()
 
     asyncio.run(run())
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The project is experimental. The clients `0.1.0a1` and `0.1.0a2` are pre-releases on PyPI. No server package or image release is available.
+The project is experimental. The clients `0.1.0a1`, `0.1.0a2`, and `0.1.0a3` are pre-releases on PyPI. No server package or image release is available.
 
 ### Server
 
@@ -26,7 +26,7 @@ The project is experimental. The clients `0.1.0a1` and `0.1.0a2` are pre-release
 - Accept the firmware's pre-roll length in microphone-open timing events. Keep the store available when historical rows are invalid.
 - Add standalone and Home Assistant app container targets for amd64 and arm64, pinned model downloads, and artifact license checks.
 
-### Client `0.1.0a3` (next pre-release)
+### Client `0.1.0a3`
 
 - Accept `end_sample` in stored server `end_decision` events. Refuse negative values and values that are not integers.
 - Give `ProtocolError(kind="unauthorized")` for HTTP 401, also during a WebSocket upgrade.

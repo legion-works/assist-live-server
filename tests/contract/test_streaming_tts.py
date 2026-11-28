@@ -2,6 +2,127 @@ import asyncio
 
 import pytest
 
+from tests.loop_clock import LoopClock
+
+
+@pytest.mark.parametrize("mode", ["stuck", "progressing", "peer_close"])
+def test_tts_post_end_output_deadline(store, turn_id, monkeypatch, mode):
+    from aiohttp import ClientSession, WSMsgType
+    from aiohttp.test_utils import TestServer
+    from assist_live_client import (
+        AssistLiveClient,
+        TTSAudio,
+        TTSFormat,
+        TTSSentenceEnd,
+        TurnOpen,
+    )
+    from assist_live_client.protocol import encode_control
+    from assist_live_server import app
+    from assist_live_server.auth import Registry
+
+    monkeypatch.setattr(app, "TURN_TIMEOUT", 0.4)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        clock = LoopClock(monkeypatch)
+        elapsed = 0.0
+        monkeypatch.setattr(loop, "time", lambda: clock.time() + elapsed)
+        waiting = asyncio.Event()
+        proceed = asyncio.Event()
+        stopped = asyncio.Event()
+
+        class Provider:
+            async def stream(self, text, voice):
+                yield TTSFormat("pcm_s16le", 16000, 1, 2)
+                assert [part async for part in text] == ["One."]
+                try:
+                    for item in (
+                        TTSAudio(b"\x01\0"),
+                        TTSSentenceEnd(0),
+                        TTSAudio(b"\x02\0"),
+                        TTSSentenceEnd(1),
+                    ):
+                        waiting.set()
+                        await proceed.wait()
+                        proceed.clear()
+                        yield item
+                finally:
+                    stopped.set()
+
+        registry = Registry()
+        registry.bind("satellite-a", "satellite-a", b"test-device-secret")
+        registry.add_token("test-token", ["satellite-a"])
+        async with (
+            TestServer(
+                app.create_app(registry, store, tts_provider=Provider())
+            ) as server,
+            ClientSession() as session,
+            AssistLiveClient(
+                str(server.make_url("/")), "test-token", session=session
+            ) as client,
+        ):
+            await client.open_turn(
+                TurnOpen(turn_id, "satellite-a", "tts_only", None, None)
+            )
+            async with session.ws_connect(
+                server.make_url("/v1/audio"),
+                headers={"Authorization": "Bearer test-token"},
+            ) as ws:
+                await ws.send_json(
+                    encode_control(
+                        "negotiate", turn_id, mode="tts", capabilities=["tts"]
+                    )
+                )
+                assert (await ws.receive_json())["type"] == "negotiated"
+                await ws.send_json(encode_control("text", turn_id, text="One."))
+                await ws.send_json(encode_control("end", turn_id))
+
+                async def next_frame():
+                    while True:
+                        message = await ws.receive(timeout=2)
+                        if (
+                            message.type != WSMsgType.TEXT
+                            or message.json()["type"] != "heartbeat"
+                        ):
+                            return message
+
+                async def advance(seconds):
+                    nonlocal elapsed
+                    await waiting.wait()
+                    waiting.clear()
+                    elapsed += seconds
+                    # Let timers run before the provider sends its next frame.
+                    ready = asyncio.Event()
+                    loop.call_at(loop.time(), ready.set)
+                    await ready.wait()
+                    proceed.set()
+
+                assert (await next_frame()).json()["type"] == "format"
+                with clock.stopped():
+                    if mode == "peer_close":
+                        await waiting.wait()
+                        await ws.close()
+                        await asyncio.wait_for(stopped.wait(), 2)
+                    elif mode == "stuck":
+                        await advance(0.5)
+                        closed = await next_frame()
+                        assert (closed.type, closed.data, closed.extra) == (
+                            WSMsgType.CLOSE,
+                            1008,
+                            "audio timeout",
+                        )
+                    else:
+                        for sentence in range(2):
+                            await advance(0.25)
+                            assert (await next_frame()).type == WSMsgType.BINARY
+                            await advance(0.25)
+                            marker = await next_frame()
+                            assert marker.type == WSMsgType.TEXT
+                            assert marker.json()["sentence"] == sentence
+                        assert (await next_frame()).json()["type"] == "end"
+
+    asyncio.run(run())
+
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("covering", [False, True])

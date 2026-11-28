@@ -13,12 +13,17 @@ It also states: "The first message selects the protocol version and functions."
 
 ### Client session and DNS recovery
 
-The client uses the HTTP session that Home Assistant supplies.
-It does not replace or close that session or change its resolver.
+HTTP requests use the caller's session if the caller supplies one.
+The client does not close that session or change its resolver.
+
+The two WebSocket upgrades use only the supplied session's connector, default headers, and timeout.
+They do not use the session's middleware, default proxy, or cookie jar.
+The client uses a different session for upgrades because aiohttp has no option to disable redirects on one upgrade.
+The client refuses redirects before it sends a request to the new location.
 
 On `ClientConnectorDNSError`, the client resolves the server name with the system resolver and tries the connection one more time.
 This resolution does not use the supplied session's DNS cache.
-The client uses the first address for the connector's address family through the same session.
+The client uses the first address for the connector's address family through the session that made the initial request.
 Numeric server addresses and other connection errors do not cause this retry.
 
 The retry keeps the initial `Host` header, non-default port, and authorization header.
@@ -57,9 +62,9 @@ This value shows liveness and store readiness.
 
 Health does not wait for a timing-store operation. It uses the result of background maintenance and device event writes.
 If maintenance gives an error or does not complete for 10 seconds, health gives `healthy: false` and `unavailable.timing_store: timing_store_failed`.
-A device event write failure gives the same result.
-The next SQLite write transaction that completes without an error clears the device event write fault.
-A maintenance transaction also clears that fault and updates the maintenance deadline.
+
+A device event write failure gives the same result. A SQLite write or maintenance transaction that completes without an error clears the general device write fault.
+A replay write failure stays active until a signed device event write succeeds. Maintenance does not clear the replay fault.
 A refused device credential gives `healthy: false` and `unavailable.credentials: credential_blocked`. Maintenance and device event writes do not clear it.
 
 Audio provider selection does not change `healthy`. A server with no audio functions can be healthy.
@@ -134,6 +139,13 @@ The default is `False`. Only `True` adds `text_positions: true` to the TTS `nego
 `capabilities.tts_voices` gives the configured provider's voices as objects with nonempty `id`, `name`, and `language` strings.
 `capabilities.tts_default_voice` identifies the default voice in that list.
 The `stt`, `tts`, and `text_positions` fields stay booleans.
+
+The health body is less than 16,384 bytes.
+The server reserves space for the default voice, then adds satellite status entries in satellite ID order.
+It uses the space left for other voices in provider order.
+A caller can request a voice by ID even if the response does not list it.
+If a satellite does not fit, the server does not add it to the two status maps.
+If no voice and its metadata fit, the response does not contain the two voice fields.
 
 Piper reports one voice: `en_US-lessac-medium`, with name `Lessac (medium)` and language `en-US`.
 The pinned voice configuration gives language code `en_US`. The health response uses BCP-47 syntax.
@@ -593,7 +605,7 @@ If the peer does not reply to a close frame, the server closes the transport and
 Each `/v1/audio` send has a 600 ms limit, with the wait for the send lock.
 This limit applies to negotiation, heartbeats, control messages, and TTS audio frames.
 It stops a stalled transport. It is not a network latency promise.
-After input ends or the detector ends the turn, each read has a 15 s limit while the server prepares the last results.
+After STT input ends or the detector ends the turn, each read has a 15 s limit while the server prepares the last results.
 An earlier live-input read can expire one time before the reader starts that 15 s wait.
 
 On expiry, the server tries the `audio timeout` close, cancels the turn tasks, and releases the connection and turn slots.
@@ -879,6 +891,10 @@ The legacy backend path closes after 600 ms without input until it gets `end`.
 
 The TTS text path has a different limit of 30 seconds without text, before its first part and between parts.
 Heartbeats continue during text waits. The client's 600 ms server-message deadline does not change.
+
+After the TTS `end` control, the server closes the stream with `audio timeout` if it sends no audio or `sentence_end` frame for 15 seconds.
+Each such frame restarts this deadline. Heartbeats do not restart it.
+The server also stops the stream if the peer closes the connection.
 
 Close cancels and awaits the heartbeat, input, output, and client sender tasks.
 

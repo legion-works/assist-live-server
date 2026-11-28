@@ -389,7 +389,8 @@ def test_replay_persistence_failure_does_not_advance_window(replay_store, monkey
         raise OSError("test storage failure")
 
     monkeypatch.setattr(replay_store, "save_replay", broken)
-    assert not registry.accept_sequence("satellite-a", 1, 0)
+    with pytest.raises(OSError, match="test storage failure"):
+        registry.accept_sequence("satellite-a", 1, 0)
     assert registry.replay["satellite-a"].high == -1
     monkeypatch.setattr(replay_store, "save_replay", original)
     assert registry.accept_sequence("satellite-a", 1, 0)

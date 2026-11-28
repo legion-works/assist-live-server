@@ -323,12 +323,8 @@ class Registry:
                     received=state.received + 1,
                     last_result="accepted",
                 )
-        try:
-            if self.replay_store is not None:
-                self.replay_store.save_replay(device, updated)
-        except OSError:
-            LOGGER.error("replay state persistence failed")
-            return False
+        if self.replay_store is not None:
+            self.replay_store.save_replay(device, updated)
         self.replay[device] = updated
         return updated.last_result == "accepted"
 

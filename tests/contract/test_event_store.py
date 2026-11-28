@@ -144,6 +144,72 @@ def test_http_open_turn_accepts_parent_and_exposes_removal_counter(
     asyncio.run(run())
 
 
+def test_replay_write_failure_rolls_back_and_changes_health(tmp_path, monkeypatch):
+    from assist_live_server.store import SQLiteStore
+
+    async def run():
+        maintained = asyncio.Event()
+        maintain = SQLiteStore.maintain
+
+        async def observe_maintenance(self):
+            await maintain(self)
+            maintained.set()
+
+        monkeypatch.setattr(SQLiteStore, "maintain", observe_maintenance)
+        async with asyncio.timeout(HANG_GUARD):
+            async with service(tmp_path) as (client, _, store, ingress, _):
+                await maintained.wait()
+                assert await client.health(timeout=5)
+
+                def install_failure():
+                    store.connection.executescript("""
+                        CREATE TEMP TABLE replay_probe (attempt INTEGER);
+                        CREATE TEMP TRIGGER fail_replay BEFORE INSERT ON replay
+                        BEGIN
+                            INSERT INTO replay_probe VALUES (1);
+                            SELECT RAISE(FAIL, 'synthetic replay failure');
+                        END;
+                    """)
+
+                await store._call(install_failure)
+
+                async def send():
+                    result = asyncio.get_running_loop().create_future()
+                    assert ingress.accept(packet(0), result=result)
+                    return await asyncio.wait_for(result, HANG_GUARD)
+
+                assert not await send()
+                maintained.clear()
+                await maintained.wait()
+                assert not (await client.health_capabilities(timeout=5)).healthy
+                await client.open_turn(
+                    TurnOpen(str(uuid7()), "satellite-a", "voice", None, None)
+                )
+                assert not await client.health(timeout=5)
+
+                def snapshot():
+                    return (
+                        store.connection.execute(
+                            "SELECT * FROM replay_probe"
+                        ).fetchall(),
+                        store.connection.execute("SELECT * FROM replay").fetchall(),
+                        store.connection.execute(
+                            "SELECT * FROM device_events"
+                        ).fetchall(),
+                    )
+
+                assert await store._call(snapshot) == ([], [], [])
+                assert ingress.registry.replay["satellite-a"].high == -1
+                await store._call(
+                    lambda: store.connection.execute("DROP TRIGGER fail_replay")
+                )
+                assert await send()
+                assert not await send()
+                assert await client.health(timeout=5)
+
+    asyncio.run(run())
+
+
 def test_worker_store_error_resolves_result_and_accepts_next_event(
     tmp_path, monkeypatch, caplog
 ):

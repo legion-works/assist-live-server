@@ -149,6 +149,66 @@ def test_direct_websocket_keeps_supplied_connector_open(turn_id):
     asyncio.run(check_direct_websocket(turn_id))
 
 
+def test_supplied_proxy_middleware_and_cookies_apply_only_to_http(turn_id):
+    async def run():
+        seen = []
+        event = asdict(
+            TimingEvent(
+                turn_id, "satellite-a", "integration", "mic_open", 10, "measured", None
+            )
+        )
+
+        def observe(request):
+            seen.append(
+                (
+                    request.path,
+                    request.headers.get("X-Caller"),
+                    request.cookies.get("admission"),
+                )
+            )
+
+        async def health(request):
+            observe(request)
+            return web.json_response({"version": 1, "healthy": True})
+
+        async def events(request):
+            observe(request)
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.receive_json()
+            await ws.send_json({"version": 1, "event_id": 1, "event": event})
+            return ws
+
+        async def caller_policy(request, handler):
+            request.headers["X-Caller"] = "middleware"
+            return await handler(request)
+
+        proxy = web.Application()
+        proxy.router.add_get("/health", health)
+        app = web.Application()
+        app.router.add_get("/v1/events", events)
+        jar = aiohttp.CookieJar(unsafe=True)
+        async with (
+            TestServer(proxy) as proxy_server,
+            TestServer(app) as server,
+            aiohttp.ClientSession(
+                proxy=proxy_server.make_url("/"),
+                cookie_jar=jar,
+                middlewares=(caller_policy,),
+            ) as session,
+            AssistLiveClient(
+                str(server.make_url("/")), "test-token", session=session
+            ) as client,
+        ):
+            jar.update_cookies({"admission": "cookie"}, server.make_url("/"))
+            assert await client.health(timeout=5)
+            async with aclosing(client.events("satellite-a")) as stream:
+                assert (await anext(stream))["event"] == event
+        assert seen == [("/health", "middleware", "cookie"), ("/v1/events", None, None)]
+
+    asyncio.run(run())
+
+
 async def check_direct_websocket(turn_id):
     event = asdict(
         TimingEvent(

@@ -305,6 +305,7 @@ class SQLiteStore:
         self.changed = asyncio.Event()
         self.change_generation = 0
         self.device_write_failed = False
+        self.replay_write_failed = False
         self.loop: asyncio.AbstractEventLoop | None = None
         self.writer = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="timing-writer"
@@ -573,6 +574,10 @@ class SQLiteStore:
                 self._append_device_rows(event, device.arrival_ns)
         except Exception as error:
             registry.replay[name] = original
+            if isinstance(error, OSError):
+                LOGGER.error("device event persistence failed")
+                self.replay_write_failed = True
+                return False
             if (
                 isinstance(error, sqlite3.Error)
                 and getattr(error, "sqlite_errorcode", None)
@@ -584,6 +589,7 @@ class SQLiteStore:
             raise
         commit_conversion()
         self.device_write_failed = False
+        self.replay_write_failed = False
         self._notify()
         return True
 

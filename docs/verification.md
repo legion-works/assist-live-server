@@ -5318,3 +5318,11 @@ The new tests gave `2 failed, 1 passed` before the change. The store and startup
 Pytest reported `92 passed` with no changes to server behavior.
 The tests gave one failure for each of ten code changes in a test copy.
 The tests check the audio end decision, turn status, voice detection, and OpenAI TTS limits and cleanup.
+
+## Health response size, TTS input end, and replay writes
+
+On the base version, the client refused two large health responses. The TTS stream stopped before the second sentence. After a replay write error, health stayed `true`. With the repair, the provider, contract, and package checks gave `342 passed`. One packaged STT test gave `audio refused` on each version.
+
+Changes in a test copy caused failures. These changes removed the health size checks or applied the TTS input deadline after `end`. Other changes hid the replay write fault, committed after the write error, or copied the cookie jar to the WebSocket session.
+
+The follow-up tests found two errors: a stalled TTS provider kept the stream open, and maintenance cleared the replay write fault. The repaired server closes a stalled stream and keeps the replay fault until a signed device event write succeeds. The related checks gave `287 passed`. Removing the audio frame deadline update or clearing the replay fault during maintenance caused test failures.

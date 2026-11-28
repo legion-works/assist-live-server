@@ -14,6 +14,7 @@ from assist_live_client.models import (
     STAGES,
     ConversationIdError,
     TimingEvent,
+    TTSVoice,
     TurnOpen,
     identifier,
 )
@@ -67,8 +68,71 @@ UDP_ADDRESS = web.AppKey("udp_address", tuple[str, int])
 TEXT_IDLE_TIMEOUT = 30.0
 MAX_AUTH_CONNECTIONS = 64
 MAX_AUTH_PER_TOKEN = 16
+MAX_HEALTH_BYTES = MAX_CONTROL - 1
 STORE_READY_SECONDS = 10.0
 LOGGER = logging.getLogger(__name__)
+
+
+def _health_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _add_health_details(
+    body: dict[str, Any],
+    sequence_gaps: dict[str, dict[str, int | None]],
+    satellite_hints: dict[str, HintList],
+    voices: tuple[TTSVoice, ...],
+    default_voice: str | None,
+) -> None:
+    capabilities = body["capabilities"]
+    remaining = MAX_HEALTH_BYTES - len(_health_json(body))
+    advertised: list[dict[str, str]] = []
+    first = next((voice for voice in voices if voice.id == default_voice), None)
+    if first is None and default_voice is None and voices:
+        first = voices[0]
+    if first is not None:
+        voice_fields = {
+            "tts_default_voice": default_voice,
+            "tts_voices": advertised,
+        }
+        advertised.append(asdict(first))
+        size = len(_health_json(voice_fields)) - 1
+        if size <= remaining:
+            capabilities.update(voice_fields)
+            remaining -= size
+        else:
+            advertised.clear()
+
+    gaps = body["sequence_gaps_by_satellite"]
+    hints = body["stt_hints_by_satellite"]
+    for satellite, gap in sequence_gaps.items():
+        summary = hint_summary(
+            satellite_hints[satellite].names if satellite in satellite_hints else ()
+        )
+        # Omit the braces of the entry. Add a comma if the map has another entry.
+        size = (
+            len(_health_json({satellite: gap}))
+            + len(_health_json({satellite: summary}))
+            - (2 if gaps else 4)
+        )
+        if size > remaining:
+            break
+        gaps[satellite] = gap
+        hints[satellite] = summary
+        remaining -= size
+
+    if first is not None and advertised:
+        for voice in voices:
+            if voice.id == first.id:
+                continue
+            row = asdict(voice)
+            size = len(_health_json(row)) + 1
+            if size > remaining:
+                break
+            advertised.append(row)
+            remaining -= size
+        order = {voice.id: index for index, voice in enumerate(voices)}
+        advertised.sort(key=lambda row: order[row["id"]])
 
 
 def create_app(
@@ -379,7 +443,10 @@ def create_app(
                 and asyncio.get_running_loop().time() >= maintenance_deadline
             )
             or (gateway is not None and gateway.acceptance_failed)
-            or (isinstance(store, SQLiteStore) and store.device_write_failed)
+            or (
+                isinstance(store, SQLiteStore)
+                and (store.device_write_failed or store.replay_write_failed)
+            )
         )
         if timing_store_failed:
             unavailable["timing_store"] = "timing_store_failed"
@@ -388,49 +455,42 @@ def create_app(
         credentials_blocked = bool(registry.blocked_devices())
         if credentials_blocked:
             unavailable["credentials"] = "credential_blocked"
-        return web.json_response(
-            {
-                "version": 1,
-                "turn_profile": providers.config.turn_profile
-                if providers is not None
-                else audio_gateway.turn_profile
-                if audio_gateway is not None
-                else "safe",
-                "healthy": store is not None
-                and registry.replay_store is not None
-                and not timing_store_failed
-                and not credentials_blocked,
-                "sequence_gaps_by_satellite": sequence_gaps_by_satellite,
-                "counters_since_utc_ns": counters_since_utc_ns,
-                "stt_hints_by_satellite": {
-                    satellite: hint_summary(satellite_hints[satellite].names)
-                    if satellite in satellite_hints
-                    else hint_summary(())
-                    for satellite in sorted(satellites)
-                },
-                "capabilities": {
-                    "stt_hints": audio_gateway is not None
-                    and audio_gateway.hinted_factory is not None,
-                    "stt": backend is not None or audio_gateway is not None,
-                    "tts": backend is not None or tts_gateway is not None,
-                    "text_positions": tts_gateway is not None
-                    and tts_gateway.provider_factory is not None,
-                    **(
-                        {
-                            "tts_voices": [asdict(voice) for voice in tts_voices],
-                            "tts_default_voice": tts_default_voice,
-                        }
-                        if tts_gateway is not None and tts_voices
-                        else {}
-                    ),
-                },
-                "local_only": providers.config.local_only
-                if providers is not None
-                else None,
-                "destinations": destinations,
-                **({"unavailable": unavailable} if unavailable else {}),
-            }
+        body = {
+            "version": 1,
+            "turn_profile": providers.config.turn_profile
+            if providers is not None
+            else audio_gateway.turn_profile
+            if audio_gateway is not None
+            else "safe",
+            "healthy": store is not None
+            and registry.replay_store is not None
+            and not timing_store_failed
+            and not credentials_blocked,
+            "sequence_gaps_by_satellite": {},
+            "counters_since_utc_ns": counters_since_utc_ns,
+            "stt_hints_by_satellite": {},
+            "capabilities": {
+                "stt_hints": audio_gateway is not None
+                and audio_gateway.hinted_factory is not None,
+                "stt": backend is not None or audio_gateway is not None,
+                "tts": backend is not None or tts_gateway is not None,
+                "text_positions": tts_gateway is not None
+                and tts_gateway.provider_factory is not None,
+            },
+            "local_only": providers.config.local_only
+            if providers is not None
+            else None,
+            "destinations": destinations,
+            **({"unavailable": unavailable} if unavailable else {}),
+        }
+        _add_health_details(
+            body,
+            sequence_gaps_by_satellite,
+            satellite_hints,
+            tts_voices if tts_gateway is not None else (),
+            tts_default_voice,
         )
+        return web.json_response(body, dumps=_health_json)
 
     async def bindings(request: web.Request) -> web.Response:
         satellites = allowed(request)
@@ -775,6 +835,8 @@ def create_app(
             queue: asyncio.Queue[bytes | str | None] = asyncio.Queue(maxsize=16)
             lock = asyncio.Lock()
             input_stopped = asyncio.Event()
+            tts_output_deadline = asyncio.timeout(None)
+            loop = asyncio.get_running_loop()
 
             async def record(stage: str, data: dict[str, object]) -> None:
                 nonlocal audio_store_errors_total
@@ -818,17 +880,19 @@ def create_app(
             async def receive() -> None:
                 expected_seq = 0
                 ended = False
+                tts = negotiation["mode"] == "tts"
                 while True:
-                    try:
-                        message = await ws.receive(
-                            timeout=TURN_TIMEOUT
+                    if tts:
+                        # After end, only output progress has a deadline.
+                        timeout = None if ended else TEXT_IDLE_TIMEOUT
+                    else:
+                        timeout = (
+                            TURN_TIMEOUT
                             if ended or input_stopped.is_set()
-                            else (
-                                TEXT_IDLE_TIMEOUT
-                                if negotiation["mode"] == "tts"
-                                else MESSAGE_DEADLINE
-                            )
+                            else MESSAGE_DEADLINE
                         )
+                    try:
+                        message = await ws.receive(timeout=timeout)
                     except TimeoutError:
                         if (
                             ended
@@ -862,6 +926,10 @@ def create_app(
                             if ended:
                                 raise ValueError("duplicate end")
                             ended = True
+                            if tts:
+                                tts_output_deadline.reschedule(
+                                    loop.time() + TURN_TIMEOUT
+                                )
                             await queue.put(None)
                             continue
                         if control["type"] != "text" or negotiation["mode"] != "tts":
@@ -1002,6 +1070,17 @@ def create_app(
                                     seq += 1
                                 else:
                                     await send(item)
+                                if (
+                                    (
+                                        isinstance(item, bytes)
+                                        or item["type"] == "sentence_end"
+                                    )
+                                    and tts_output_deadline.when() is not None
+                                    and not tts_output_deadline.expired()
+                                ):
+                                    tts_output_deadline.reschedule(
+                                        loop.time() + TURN_TIMEOUT
+                                    )
                         finally:
                             if hasattr(tts_stream, "aclose"):
                                 await tts_stream.aclose()
@@ -1011,13 +1090,14 @@ def create_app(
             producer = asyncio.create_task(produce(), name="assist-live-audio-produce")
             pulse = asyncio.create_task(heartbeat(), name="assist-live-heartbeat")
             tasks.extend([reader, producer, pulse])
-            done, _ = await asyncio.wait(
-                {reader, producer, pulse}, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in done:
-                task.result()
-            if producer not in done:
-                await producer
+            async with tts_output_deadline:
+                done, _ = await asyncio.wait(
+                    {reader, producer, pulse}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    task.result()
+                if producer not in done:
+                    await producer
         except TimeoutError:
             await close(code=1008, message=b"audio timeout")
         except ValueError, KeyError, TypeError, ConnectionError:
