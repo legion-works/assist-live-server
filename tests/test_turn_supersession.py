@@ -286,6 +286,91 @@ def test_tts_only_completes_with_buffered_start_before_open(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("offset", [30 * SECOND, 5 * SECOND + 1, 5 * SECOND, SECOND])
+def test_tts_only_preopen_playback_uses_event_time(tmp_path, offset):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            turn = await case.open("tts_only")
+            await case.stages(turn, REPLY[1:])
+            case.now += SECOND
+            start, end = BASE - offset, BASE - offset + 1
+            await case.event(None, "playback_start", "device", start)
+            await case.event(None, "playback_end", "device", end)
+            in_window = offset <= 5 * SECOND
+            assert (await case.record(turn))["status"] == (
+                "complete" if in_window else "open"
+            )
+            if not in_window:
+                case.now += 5 * SECOND
+                unmatched = [
+                    (e["t_utc_ns"], e["data"]["original_stage"])
+                    async for row in case.store.export(turn.satellite, 0)
+                    if (e := row["event"])["stage"] == "unmatched"
+                ]
+                assert unmatched == [(start, "playback_start"), (end, "playback_end")]
+                await case.playback()
+            record = await case.record(turn)
+            assert record["status"] == "complete"
+            assert [
+                e["t_utc_ns"]
+                for e in record["events"]
+                if e["stage"] == "playback_start"
+            ] == [start if in_window else case.now - 1]
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+def test_pending_playback_work_is_bounded_and_later_pair_closes(tmp_path, monkeypatch):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        limit = 16
+        decoded = 0
+        decode_event = case.store._decode_event
+
+        def count_pending(raw, satellite, kind="event", **kwargs):
+            nonlocal decoded
+            if kind == "pending":
+                decoded += 1
+            return decode_event(raw, satellite, kind, **kwargs)
+
+        monkeypatch.setattr(case.store, "_decode_event", count_pending)
+        try:
+            turn = await case.open()
+            case.now += SECOND
+            for index in range(3 * limit):
+                decoded = 0
+                await case.event(None, "playback_end", "device", BASE + index)
+                assert decoded <= limit + 1
+                count = await case.store._call(
+                    lambda: case.store.connection.execute(
+                        "SELECT count(*) FROM pending_playback WHERE turn_id=?",
+                        (turn.turn_id,),
+                    ).fetchone()[0]
+                )
+                assert count <= limit
+            unmatched = [
+                row["event"]
+                async for row in case.store.export(turn.satellite, 0)
+                if row["event"]["stage"] == "unmatched"
+            ]
+            assert len(unmatched) == 2 * limit
+            assert all(e["data"]["original_stage"] == "playback_end" for e in unmatched)
+            assert await case.closed(turn) is None
+
+            await case.event(turn, "stt_final_received", "integration")
+            case.now += SECOND
+            await case.event(None, "playback_end", "device")
+            await case.event(None, "playback_start", "device", case.now - 1)
+            assert await case.closed(turn) == case.now
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
 def test_late_unkeyed_mic_can_complete_closing_turn_without_successor(tmp_path):
     async def run():
         case = Scenario(tmp_path / "turns.db")

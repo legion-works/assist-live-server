@@ -38,6 +38,7 @@ LOGGER = logging.getLogger(__name__)
 ROW_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError)
 OPEN_CLOCK_TOLERANCE_NS = 1_000_000_000
 REORDER_NS = 5_000_000_000
+MAX_PENDING_PLAYBACK = 16
 CLOSING_GRACE_NS = 5_000_000_000
 TURN_LIFETIME_NS = 120_000_000_000
 PLAYBACK_STAGES = frozenset({"playback_start", "playback_end"})
@@ -817,6 +818,18 @@ class SQLiteStore:
             "VALUES(?,?,?,?)",
             (event.satellite, arrival_ns, self._encode(event), turn_id),
         )
+        # Keep room for later pairs when the older candidates cannot match.
+        for pending_id, raw in self.connection.execute(
+            "SELECT pending_id,payload FROM pending_playback WHERE satellite=? "
+            "AND turn_id=? ORDER BY pending_id DESC LIMIT -1 OFFSET ?",
+            (event.satellite, turn_id, MAX_PENDING_PLAYBACK),
+        ).fetchall():
+            overflow = self._decode_event(raw, event.satellite, "pending")
+            if overflow is not None:
+                self._insert(self._unmatched(overflow))
+            self.connection.execute(
+                "DELETE FROM pending_playback WHERE pending_id=?", (pending_id,)
+            )
 
     def _match_playback(self, satellite: str, turn_id: str) -> None:
         pending = self.connection.execute(
@@ -839,7 +852,7 @@ class SQLiteStore:
         if turn is not None:
             if turn.turn_type == "tts_only":
                 # Device clock estimates can put a buffered start before the HA open.
-                boundary = -1
+                boundary = row[2] - REORDER_NS - 1
             else:
                 earliest = min(
                     (e.t_utc_ns for e in events if reply_marker(e)), default=None

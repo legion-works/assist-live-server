@@ -1130,10 +1130,11 @@ For a voice turn, the server uses the earliest available reply marker by event t
 This marker is `stt_final_received`, an integration fallback `stt_final`, HA state `responding`, or a `tts_*` event.
 `playback_start` must be after the marker. It cannot be before the turn opens.
 `playback_end` must be at or after that start.
-For `tts_only`, STT events are not necessary. The five-second buffer can supply a playback start with an event time before the turn opens.
+For `tts_only`, STT events are not necessary. The playback start can have an event time a maximum of five seconds before the turn opens.
 
 A playback end alone does not close the turn. The server waits a maximum of five seconds for a late start or reply marker.
-It records unpaired ends and playback before the reply as `unmatched` with no turn ID.
+The server keeps at most 16 pending playback events for each turn. When the buffer is full, it records the oldest entry as `unmatched` to make space for the new event.
+It also records unpaired ends and playback events outside the time limits as `unmatched`. These records have no turn ID.
 
 After a playback pair, the server waits five seconds for missing timing events. The query gives `open` until the server records a terminal status.
 A newer open or `turn_superseded` ends a turn that waits for playback. The five-second interval does not change after a pair.
@@ -1148,6 +1149,8 @@ Playback events do not use this rule. The event time must be from open through p
 
 Wake timing uses playback start as its limit. Microphone timing also uses playback start if the event time is in a successor's pre-roll interval.
 If the selected turn has the device stage, the server records the duplicate as `unmatched`.
+The server uses event times to select a turn for a `mic_open` with no turn ID.
+It can attach a `mic_open` before the wake and then record the correct event as a duplicate.
 
 For voice turns, `mic_open`, `speech_start`, `end_decision`, and `stt_final` are necessary.
 The open request does not say how the turn started, so `wake_detected` is also necessary.
@@ -1249,8 +1252,8 @@ Without a store, record routes give a service-unavailable response.
 
 ### STT stream end log
 
-The service writes one `stt_stream_end` INFO JSON line to standard error for each accepted STT stream.
-It writes the line during cleanup, also after a peer close or cancellation.
+The service queues one `stt_stream_end` INFO JSON line for each accepted STT stream during cleanup, also after a peer close or cancellation.
+The service writes the lines to standard error. The service can discard lines if the log queue is full or it cannot complete a write at shutdown.
 The log does not change the timing events, and it does not contain audio, transcripts, satellite keys, or tokens.
 
 | Field | Meaning |
