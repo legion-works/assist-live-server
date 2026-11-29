@@ -1130,18 +1130,22 @@ For a voice turn, the server uses the earliest available reply marker by event t
 This marker is `stt_final_received`, an integration fallback `stt_final`, HA state `responding`, or a `tts_*` event.
 `playback_start` must be after the marker. It cannot be before the turn opens.
 `playback_end` must be at or after that start.
-For `tts_only`, STT events are not necessary. The five-second buffer can supply a playback start with an event time before the turn opens.
+For `tts_only`, STT events are not necessary. The playback start can have an event time a maximum of five seconds before the turn opens.
 
 A playback end alone does not close the turn. The server waits a maximum of five seconds for a late start or reply marker.
-It records unpaired ends and playback before the reply as `unmatched` with no turn ID.
+The server keeps at most 16 pending playback events for each turn. When the buffer is full, it records the oldest entry as `unmatched` to make space for the new event.
+It also records unpaired ends and playback events that do not meet the time limits as `unmatched`. These records have no turn ID.
 
 After a playback pair, the server waits five seconds for missing timing events. The query gives `open` until the server records a terminal status.
 A newer open or `turn_superseded` ends a turn that waits for playback. The five-second interval does not change after a pair.
 
 A device event without a turn ID goes to an eligible successor if its event time is at or after the successor's open time.
-The five-second device buffer also bounds wake pre-roll. A wake can precede its turn's open by a maximum of five seconds.
-A microphone event in that interval after the wake goes with it. An earlier turn does not get these events.
-This rule also applies during the five seconds after playback if the turn does not have that event.
+
+A wake can occur a maximum of five seconds before its turn opens.
+A pre-open microphone event can go to the turn only if its event time is at or after that turn's wake.
+Without an eligible wake, the server keeps the microphone event for a maximum of five seconds from arrival, then records it as `unmatched`.
+The pre-open rule also applies during the five seconds after playback if the turn does not have that event.
+The server can attach a microphone event at or after open without a wake.
 
 Other device events can go to the turn with the playback pair during its grace interval. They must have stages that the turn does not have.
 Playback events do not use this rule. The event time must be from open through playback end.
@@ -1249,8 +1253,8 @@ Without a store, record routes give a service-unavailable response.
 
 ### STT stream end log
 
-The service writes one `stt_stream_end` INFO JSON line to standard error for each accepted STT stream.
-It writes the line during cleanup, also after a peer close or cancellation.
+The service queues one `stt_stream_end` INFO JSON line for each accepted STT stream during cleanup, also after a peer close or cancellation.
+The service writes the lines to standard error. The service can discard lines if the log queue is full or it cannot complete a write at shutdown.
 The log does not change the timing events, and it does not contain audio, transcripts, satellite keys, or tokens.
 
 | Field | Meaning |

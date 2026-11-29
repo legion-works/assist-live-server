@@ -10,6 +10,7 @@ import select
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -58,7 +59,7 @@ def environment(tmp_path):
     }
 
 
-def test_cli_writes_stt_diagnostics_to_stderr(monkeypatch, capsys):
+def test_cli_writes_stt_diagnostics_to_stderr(monkeypatch, capfd):
     from assist_live_server import __main__ as startup
 
     line = '{"event":"stt_stream_end"}'
@@ -69,7 +70,7 @@ def test_cli_writes_stt_diagnostics_to_stderr(monkeypatch, capsys):
 
     monkeypatch.setattr(startup, "serve", serve)
     assert startup.main([]) == 0
-    assert capsys.readouterr().err == line + "\n"
+    assert capfd.readouterr().err == line + "\n"
 
 
 def test_stt_diagnostics_never_wait_for_a_full_log_queue():
@@ -89,6 +90,72 @@ def test_stt_diagnostics_never_wait_for_a_full_log_queue():
         logger.removeHandler(handler)
     assert records.qsize() == 1
     assert handler.dropped == 1
+
+
+@pytest.mark.parametrize("full", [True, False], ids=["full-queue", "room-in-queue"])
+def test_shutdown_with_blocked_stt_log_write(monkeypatch, capsys, full):
+    from assist_live_server import __main__ as startup
+    from assist_live_server.app import STT_END_LOGGER
+
+    entered = threading.Event()
+    release = threading.Event()
+    workers = []
+    join_timeouts = []
+    original_join = threading.Thread.join
+    original_logger = (
+        STT_END_LOGGER.level,
+        STT_END_LOGGER.propagate,
+        STT_END_LOGGER.handlers[:],
+    )
+
+    def blocked_write(data):
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait()
+        return len(data)
+
+    class Sink(io.StringIO):
+        def write(self, text):
+            return blocked_write(text)
+
+    def join(thread, timeout=None):
+        if thread in workers:
+            join_timeouts.append(timeout)
+            if timeout is None or not 0 <= timeout <= 1.5:
+                raise AssertionError("shutdown tried to wait for the blocked log sink")
+            return
+        original_join(thread, timeout)
+
+    async def serve():
+        STT_END_LOGGER.info("in progress")
+        assert entered.wait(STARTUP_GUARD), "log worker did not enter the sink"
+        if full:
+            STT_END_LOGGER.info("fill the queue")
+
+    monkeypatch.setattr(startup, "STT_END_LOG_QUEUE", 1)
+    monkeypatch.setattr(startup, "serve", serve)
+    monkeypatch.setattr(sys, "stderr", Sink())
+    monkeypatch.setattr(
+        startup, "write", lambda fd, data: blocked_write(data), raising=False
+    )
+    monkeypatch.setattr(threading.Thread, "join", join)
+    try:
+        assert startup.main([]) == 0
+        assert join_timeouts
+        assert all(worker.daemon for worker in workers)
+        assert (
+            STT_END_LOGGER.level,
+            STT_END_LOGGER.propagate,
+            STT_END_LOGGER.handlers,
+        ) == original_logger
+        assert capsys.readouterr().out == ""
+    finally:
+        release.set()
+        for worker in workers[:1]:
+            original_join(worker, 1)
+        STT_END_LOGGER.setLevel(original_logger[0])
+        STT_END_LOGGER.propagate = original_logger[1]
+        STT_END_LOGGER.handlers[:] = original_logger[2]
 
 
 def test_startup_closes_store_when_app_creation_fails(tmp_path, monkeypatch, capsys):

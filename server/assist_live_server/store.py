@@ -38,6 +38,7 @@ LOGGER = logging.getLogger(__name__)
 ROW_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError)
 OPEN_CLOCK_TOLERANCE_NS = 1_000_000_000
 REORDER_NS = 5_000_000_000
+MAX_PENDING_PLAYBACK = 16
 CLOSING_GRACE_NS = 5_000_000_000
 TURN_LIFETIME_NS = 120_000_000_000
 PLAYBACK_STAGES = frozenset({"playback_start", "playback_end"})
@@ -817,6 +818,18 @@ class SQLiteStore:
             "VALUES(?,?,?,?)",
             (event.satellite, arrival_ns, self._encode(event), turn_id),
         )
+        # Keep room for later pairs when the older candidates cannot match.
+        for pending_id, raw in self.connection.execute(
+            "SELECT pending_id,payload FROM pending_playback WHERE satellite=? "
+            "AND turn_id=? ORDER BY pending_id DESC LIMIT -1 OFFSET ?",
+            (event.satellite, turn_id, MAX_PENDING_PLAYBACK),
+        ).fetchall():
+            overflow = self._decode_event(raw, event.satellite, "pending")
+            if overflow is not None:
+                self._insert(self._unmatched(overflow))
+            self.connection.execute(
+                "DELETE FROM pending_playback WHERE pending_id=?", (pending_id,)
+            )
 
     def _match_playback(self, satellite: str, turn_id: str) -> None:
         pending = self.connection.execute(
@@ -839,7 +852,7 @@ class SQLiteStore:
         if turn is not None:
             if turn.turn_type == "tts_only":
                 # Device clock estimates can put a buffered start before the HA open.
-                boundary = -1
+                boundary = row[2] - REORDER_NS - 1
             else:
                 earliest = min(
                     (e.t_utc_ns for e in events if reply_marker(e)), default=None
@@ -1084,6 +1097,7 @@ class SQLiteStore:
                     "WHERE satellite=? ORDER BY pending_id",
                     (turn.satellite,),
                 ).fetchall()
+                pending_preopen_mic = False
                 for pending_id, arrival, raw in pending:
                     event = self._decode_event(raw, turn.satellite, "pending")
                     if event is not None:
@@ -1094,6 +1108,9 @@ class SQLiteStore:
                             and event.t_utc_ns < opened - REORDER_NS
                         ):
                             self._insert(self._unmatched(event))
+                        elif event.stage == "mic_open" and event.t_utc_ns < opened:
+                            pending_preopen_mic = True
+                            continue
                         else:
                             try:
                                 self._insert(replace(event, turn_id=turn.turn_id))
@@ -1102,6 +1119,8 @@ class SQLiteStore:
                     self.connection.execute(
                         "DELETE FROM pending WHERE pending_id=?", (pending_id,)
                     )
+                if pending_preopen_mic:
+                    self._attach_pending_preopen_mics(turn.satellite, turn.turn_id, now)
                 self._match_playback(turn.satellite, turn.turn_id)
         self.device_write_failed = False
         if removal is not None:
@@ -1156,6 +1175,10 @@ class SQLiteStore:
                 transcript_omitted = self._insert(event)
                 if event.turn_id is not None and reply_marker(event):
                     self._match_playback(event.satellite, event.turn_id)
+                if event.turn_id is not None and event.stage == "wake_detected":
+                    self._attach_pending_preopen_mics(
+                        event.satellite, event.turn_id, self.now_ns()
+                    )
         self.device_write_failed = False
         if transcript_omitted:
             self.transcript_omissions[event.satellite] += 1
@@ -1202,6 +1225,39 @@ class SQLiteStore:
         ).fetchone()
         return row[0] if row is not None else None
 
+    def _attach_pending_preopen_mics(
+        self, satellite: str, turn_id: str, now: int
+    ) -> None:
+        wake = self.connection.execute(
+            "SELECT t.opened_ns,min(e.utc_ns) FROM turns t "
+            "JOIN events e ON e.turn_id=t.turn_id "
+            "WHERE t.turn_id=? AND t.status IN ('open','closing') "
+            "AND e.utc_ns>=t.opened_ns-? AND e.utc_ns<t.opened_ns "
+            "AND CASE WHEN json_valid(e.payload) "
+            "THEN json_extract(e.payload,'$.stage') END='wake_detected' "
+            "GROUP BY t.opened_ns",
+            (turn_id, REORDER_NS),
+        ).fetchone()
+        if wake is None:
+            return
+        opened, wake_ns = wake
+        for pending_id, raw in self.connection.execute(
+            "SELECT pending_id,payload FROM pending WHERE satellite=? AND arrival_ns>? "
+            "AND CASE WHEN json_valid(payload) "
+            "THEN json_extract(payload,'$.stage') END='mic_open' ORDER BY pending_id",
+            (satellite, now - REORDER_NS),
+        ).fetchall():
+            mic = self._decode_event(raw, satellite, "pending")
+            if mic is None or not wake_ns <= mic.t_utc_ns < opened:
+                continue
+            try:
+                self._insert(replace(mic, turn_id=turn_id))
+            except TurnLimitError:
+                self._insert(self._unmatched(mic))
+            self.connection.execute(
+                "DELETE FROM pending WHERE pending_id=?", (pending_id,)
+            )
+
     def _append_device_rows(self, event: TimingEvent, arrival_ns: int) -> None:
         stored_integer(arrival_ns)
         stored_integer(event.t_utc_ns)
@@ -1219,6 +1275,8 @@ class SQLiteStore:
             pre_roll = self._device_pre_roll_turn(event, arrival_ns, now)
             if pre_roll is not None:
                 self._insert(replace(event, turn_id=pre_roll))
+                if event.stage == "wake_detected":
+                    self._attach_pending_preopen_mics(event.satellite, pre_roll, now)
                 return
         if event.stage not in PLAYBACK_STAGES and (
             row is None or event.t_utc_ns < row[1]
@@ -1255,8 +1313,13 @@ class SQLiteStore:
             if closing is not None:
                 self._insert(replace(event, turn_id=closing[0]))
                 return
-        if row is not None and (
-            event.stage not in PRE_ROLL_STAGES or event.t_utc_ns >= row[1] - REORDER_NS
+        if (
+            row is not None
+            and (
+                event.stage not in PRE_ROLL_STAGES
+                or event.t_utc_ns >= row[1] - REORDER_NS
+            )
+            and (event.stage != "mic_open" or event.t_utc_ns >= row[1])
         ):
             if event.stage in PLAYBACK_STAGES:
                 self._buffer_playback(event, arrival_ns, row[0])

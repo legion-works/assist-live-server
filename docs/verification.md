@@ -5368,3 +5368,7 @@ Nine socket cases compare the controls, event export, and turn status with the b
 The end-of-speech log line goes to a bounded queue (1,024 records) that a listener thread writes to standard error; a full queue drops the record instead of waiting, so a slow log reader cannot delay live turns. `test_stt_diagnostics_never_wait_for_a_full_log_queue` checks the drop; `test_cli_writes_stt_diagnostics_to_stderr` still checks the line on standard error. 65 tests in `tests/test_main.py` and `tests/contract/test_audio_deadlines.py` passed.
 
 Two Unix socket tests check the end log. In one test, the detector ends the turn at the sample limit during a read. In the other test, the read stops input before the detector ends the turn. The two tests give the log cause `none`. Only the read that stops input increases the stall counter. The socket messages, export, and turn status are the same with the log on or off.
+
+## Log shutdown and turn event limits
+
+The tests check shutdown with a blocked log write and with a full queue. They also check the five-second playback limit for announcements, microphone timing before wake, and the 16-event playback buffer. A new playback pair can close the turn when the buffer is full. Seven cases give a failure before the changes and again when a test copy removes the checks. After the changes, the test result is `174 passed`. Ruff, mypy, and `git diff --check` give no errors.
