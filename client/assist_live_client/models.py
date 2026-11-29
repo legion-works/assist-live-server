@@ -231,6 +231,9 @@ class TurnRecord(TypedDict):
     opened_utc_ns: NotRequired[int | None]
     late_open: NotRequired[bool]
     status: NotRequired[Literal["open", "complete", "incomplete"]]
+    status_reason: NotRequired[str]
+    status_changed_utc_ns: NotRequired[int]
+    tts_coverage: NotRequired[Literal["observed", "not_observed"]]
     events: NotRequired[list[TimingRecord]]
 
 

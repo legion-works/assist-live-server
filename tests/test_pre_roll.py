@@ -310,15 +310,14 @@ def test_bad_event_row_does_not_block_status_query_or_export(tmp_path, payload):
             await store.maintain()
             record = await store.get_turn(turn.turn_id)
             assert record["status"] == "incomplete"
-            assert [item["stage"] for item in record["events"]] == [
-                "mic_open",
-                "playback_end",
-            ]
+            assert [item["stage"] for item in record["events"]] == ["mic_open"]
             assert record["events"][0]["data"] == {"pre_roll_ms": 1000}
             queried = (await store.diagnostics())["invalid_event_rows_total"]
             assert queried >= 1
             rows = [row async for row in store.export(turn.satellite, 0)]
             assert len(rows) == 2
+            assert rows[-1]["event"]["stage"] == "unmatched"
+            assert rows[-1]["event"]["data"]["original_stage"] == "playback_end"
             exported = (await store.diagnostics())["invalid_event_rows_total"]
             assert exported > queried
             stream = store.events(turn.satellite, 0)

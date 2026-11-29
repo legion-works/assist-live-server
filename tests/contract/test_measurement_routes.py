@@ -296,8 +296,8 @@ def test_legacy_conversation_id_is_cleared_without_dropping_turn(
         async with service(tmp_path) as (client, store, session, _):
             await client.event(event("tts_first_text", "integration"))
             await store.append(event("tts_first_byte"))
-            await store.append(event("playback_start", "device"))
-            await store.append(event("playback_end", "device"))
+            await store.append(event("playback_start", "device", stamp=store.now_ns()))
+            await store.append(event("playback_end", "device", stamp=store.now_ns()))
             with closing(sqlite3.connect(store.path)) as connection, connection:
                 payload = json.loads(
                     connection.execute(

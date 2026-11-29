@@ -990,8 +990,13 @@ Exports and subscriptions contain events without conversation metadata.
 They continue to read events for a historical turn without its conversation identifier.
 
 The optional `opened_utc_ns` gives the initial open time in UTC nanoseconds.
-Without it, the server uses its receipt time. An earlier time gives `late_open: true` in the turn record.
+Without it, the server uses its receipt time.
 The server uses the initial time for turn expiry and retention.
+
+The server sets `late_open: true` if the store has a newer turn for the same satellite.
+It also sets the flag if the store has events with the same satellite and turn ID.
+Transit time and pending events without a turn ID do not set `late_open`. An equal retry does not change the flag.
+The previous rule used transit time. The flag does not change on older records.
 
 If the store contains a turn for the same satellite with a newer open time, the server records the earlier turn as `incomplete`.
 The server does not change the newer turn or give pending device events to the earlier turn.
@@ -1110,24 +1115,59 @@ Its minimum arrival offset comes from the last 60 seconds or 50 events.
 Uncertainty is the median offset minus the minimum. The timing store calculates these values.
 The protocol does not change a playback proxy to a measured sample time.
 
-The turn query keeps the six `TurnOpen` fields and adds `status` and `events`.
-These two fields are optional in the client `TurnRecord` type for older store implementations.
-The SQLite server supplies the two fields. `events` contains the timing objects in stored `event_id` order.
+The turn query keeps the `TurnOpen` fields and adds status and event data.
+The client `TurnRecord` type makes these fields optional for older stores.
+The SQLite server supplies `status` and `events`. `events` contains the timing objects in stored `event_id` order.
 These objects equal the `event` values in subscriptions and exports. Quality and uncertainty do not change.
 
-The status rules are:
+#### Turn status
 
-- `open`: no closing event, or a closing event has missing `stage` values and its five-second reorder window stays open.
-- `complete`: the record contains `playback_end` and all necessary `stage` values.
-- `incomplete`: necessary `stage` values are missing when the reorder window expires, the turn gets to 120 seconds, or a restart or supersession ends it.
+- `open`: the server waits for a playback pair or for more timing events after playback.
+- `complete`: the store has a playback pair and all necessary events.
+- `incomplete`: the turn ended without all the necessary events. This status does not mean that the user heard no reply.
 
-Necessary `stage` values for `tts_only` are `tts_first_text`, `tts_first_byte`, `playback_start`, and `playback_end`.
-Voice turns also use these necessary values: `wake_detected`, `mic_open`, `speech_start`, `end_decision`, and `stt_final`.
-The `stt_partial`, `speaker_result`, and `end_candidate` events are optional.
+For a voice turn, the server uses the earliest available reply marker by event time.
+This marker is `stt_final_received`, an integration fallback `stt_final`, HA state `responding`, or a `tts_*` event.
+`playback_start` must be after the marker. It cannot be before the turn opens.
+`playback_end` must be at or after that start.
+For `tts_only`, STT events are not necessary. The five-second buffer can supply a playback start with an event time before the turn opens.
+
+A playback end alone does not close the turn. The server waits a maximum of five seconds for a late start or reply marker.
+It records unpaired ends and playback before the reply as `unmatched` with no turn ID.
+
+After a playback pair, the server waits five seconds for missing timing events. The query gives `open` until the server records a terminal status.
+A newer open or `turn_superseded` ends a turn that waits for playback. The five-second interval does not change after a pair.
+
+A device event without a turn ID goes to an eligible successor if its event time is at or after the successor's open time.
+The five-second device buffer also bounds wake pre-roll. A wake can precede its turn's open by a maximum of five seconds.
+A microphone event in that interval after the wake goes with it. An earlier turn does not get these events.
+This rule also applies during the five seconds after playback if the turn does not have that event.
+
+Other device events can go to the turn with the playback pair during its grace interval. They must have stages that the turn does not have.
+Playback events do not use this rule. The event time must be from open through playback end.
+
+Wake timing uses playback start as its limit. Microphone timing also uses playback start if the event time is in a successor's pre-roll interval.
+If the selected turn has the device stage, the server records the duplicate as `unmatched`.
+
+For voice turns, `mic_open`, `speech_start`, `end_decision`, and `stt_final` are necessary.
+The open request does not say how the turn started, so `wake_detected` is also necessary.
+For `tts_only` turns and voice turns with a `tts_*` event, `tts_first_text` and `tts_first_byte` are necessary.
+TTS is not necessary if the voice turn has no `tts_*` events when the five seconds end.
+
+`tts_coverage` is `not_observed` for this result. It shows what the store had at the deadline. It does not prove a cache hit.
+If the store gets TTS timing after such a turn completes, the value stays `not_observed`.
+For other turns, `tts_coverage` is `observed` if the store has TTS timing and `not_observed` if it does not.
+
+New terminal records have `status_reason` and `status_changed_utc_ns` (server UTC time in nanoseconds).
+For `complete`, the reason is `required_stages` or `playback_without_tts`.
+For `incomplete`, the reason can be `superseded_marker`, `newer_open`, `startup`, or `stale_admission`.
+Other reasons are `timeout`, `missing_stages`, and `invalid_turn`.
+`timeout` means 120 seconds with no playback pair. `missing_stages` means missing events five seconds after the pair. `invalid_turn` means the server cannot read the stored turn.
+A terminal status and its time do not change. Older terminal records can omit these fields.
 
 The server keeps unattached device events for five seconds from arrival, for the same satellite only.
-When a turn opens, the server attaches pending events that fit its count and byte limits, in stored order.
-An event that does not fit does not prevent the turn from opening. The server counts it in the limit metric and stores it as `unmatched`.
+When a turn opens, the server can attach pending events up to its count and byte limits. The time rules above also apply to playback.
+An event that does not fit does not prevent the turn from opening. The server counts it in the limit metric and stores pending events that do not fit as `unmatched`.
 
 Expired pending events also get `stage=unmatched`. Unmatched events keep their quality, uncertainty, and `data.original_stage`.
 They do not keep `data.pre_roll_ms`, because an unmatched record has no turn audio.

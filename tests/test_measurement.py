@@ -256,7 +256,7 @@ def test_late_open_bounds_and_initial_time(tmp_path, delta, expected):
                 await store.open_turn(turn)
                 row = await store.get_turn(TURN)
                 assert row["opened_utc_ns"] == now + delta, "initial_time_lost"
-                assert row["late_open"] is (delta < 0)
+                assert row["late_open"] is False
                 assert row["status"] == (
                     "incomplete" if delta < -120_000_000_000 else "open"
                 )

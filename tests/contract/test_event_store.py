@@ -468,20 +468,38 @@ def test_event_to_store_to_client(tmp_path, capsys, monkeypatch, adapter):
                 await wake_stream.aclose()
                 assert wake["event"]["stage"] == "wake_detected"
                 assert wake["event"]["turn_id"] == turn.turn_id
-                await send(1, "playback_end")
+                await client.event(
+                    TimingEvent(
+                        turn.turn_id,
+                        turn.satellite,
+                        "integration",
+                        "stt_final_received",
+                        wake["event"]["t_utc_ns"],
+                        "measured",
+                        None,
+                    )
+                )
+                await send(1, "playback_start")
+                await send(2, "playback_end")
                 stream = client.events(turn.satellite, wake["event_id"])
                 async with asyncio.timeout(HANG_GUARD):
+                    receipt = await anext(stream)
+                    start = await anext(stream)
                     end = await anext(stream)
                 await stream.aclose()
+                assert receipt["event"]["stage"] == "stt_final_received"
+                assert start["event"]["stage"] == "playback_start"
                 assert end["event"]["stage"] == "playback_end"
                 assert end["event"]["quality"] == "proxy"
                 assert end["event"]["uncertainty_ms"] >= 0
                 queried = await client.turn(turn.turn_id)
                 assert queried["satellite"] == turn.satellite
-                assert queried["events"] == [wake["event"], end["event"]]
+                assert queried["events"] == [
+                    row["event"] for row in (wake, receipt, start, end)
+                ]
                 assert queried["status"] == "open"
                 exported = [r async for r in client.export(turn.satellite, 0)]
-                assert exported == [wake, end]
+                assert exported == [wake, receipt, start, end]
                 assert "PCM-DEVICE-MARKER" not in json.dumps(exported)
                 written = b"".join(
                     p.read_bytes() for p in tmp_path.iterdir() if p.is_file()
@@ -493,7 +511,7 @@ def test_event_to_store_to_client(tmp_path, capsys, monkeypatch, adapter):
                 ) as response:
                     assert response.status == 200
                     metrics = await response.text()
-                    assert "assist_live_events_total 2" in metrics
+                    assert "assist_live_events_total 4" in metrics
                     assert "assist_live_sequence_gaps 0" in metrics
                 async with session.get("http://service.invalid/metrics") as response:
                     assert response.status == 401

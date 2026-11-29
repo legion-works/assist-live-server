@@ -335,20 +335,23 @@ def test_pending_overflow_does_not_rollback_open(tmp_path, monkeypatch, limit):
         store = storage.SQLiteStore(tmp_path / "turns.db", now_ns=lambda: 3)
         turn = TurnOpen(str(uuid7()), "satellite-a", "voice", None, None)
         try:
-            for stamp in (1, 2, 3):
-                pending = TimingEvent(
-                    None, "satellite-a", "device", "wake_detected", stamp, "proxy", 1
-                )
+            stages = ("wake_detected", "mic_open", "barge_in")
+            pending_events = [
+                TimingEvent(None, turn.satellite, "device", stage, stamp, "proxy", 1)
+                for stamp, stage in enumerate(stages, 1)
+            ]
+            for stamp, pending in enumerate(pending_events, 1):
                 await store.append_device(pending, stamp)
             if limit == "count":
                 monkeypatch.setattr(storage, "MAX_TURN_EVENTS", 2)
             else:
                 from dataclasses import replace
 
-                size = len(
-                    store._encode(replace(pending, turn_id=turn.turn_id)).encode()
+                size = sum(
+                    len(store._encode(replace(pending, turn_id=turn.turn_id)).encode())
+                    for pending in pending_events[:2]
                 )
-                monkeypatch.setattr(storage, "MAX_TURN_EVENT_BYTES", 2 * size)
+                monkeypatch.setattr(storage, "MAX_TURN_EVENT_BYTES", size)
             await store.open_turn(turn)
             record = await store.get_turn(turn.turn_id)
             assert record["status"] == "open"
@@ -356,7 +359,7 @@ def test_pending_overflow_does_not_rollback_open(tmp_path, monkeypatch, limit):
             rows = [row["event"] async for row in store.export(turn.satellite, 0)]
             assert [(row["turn_id"], row["stage"]) for row in rows] == [
                 (turn.turn_id, "wake_detected"),
-                (turn.turn_id, "wake_detected"),
+                (turn.turn_id, "mic_open"),
                 (None, "unmatched"),
             ]
         finally:

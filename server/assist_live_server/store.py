@@ -37,6 +37,11 @@ from .replay_store import SQLiteReplayStore, connect
 LOGGER = logging.getLogger(__name__)
 ROW_ERRORS = (ValueError, TypeError, KeyError, OverflowError, RecursionError)
 OPEN_CLOCK_TOLERANCE_NS = 1_000_000_000
+REORDER_NS = 5_000_000_000
+CLOSING_GRACE_NS = 5_000_000_000
+TURN_LIFETIME_NS = 120_000_000_000
+PLAYBACK_STAGES = frozenset({"playback_start", "playback_end"})
+PRE_ROLL_STAGES = frozenset({"wake_detected", "mic_open"})
 
 type DeviceConversion = Callable[[DeviceEvent], tuple[TimingEvent, Callable[[], None]]]
 
@@ -142,6 +147,17 @@ def safe_data(event: TimingEvent, transcript: bool = False) -> dict[str, object]
     if transcript and event.stage == "stt_final" and isinstance(text, str):
         data["transcript"] = text
     return data
+
+
+def reply_marker(event: TimingEvent) -> bool:
+    return (
+        event.stage == "stt_final_received"
+        or (event.stage == "stt_final" and event.source == "integration")
+        or (
+            event.stage == "satellite_state" and event.data.get("state") == "responding"
+        )
+        or event.stage.startswith("tts_")
+    )
 
 
 def committed_state(
@@ -337,6 +353,14 @@ class SQLiteStore:
                 ON turns(satellite, opened_ns);
             CREATE INDEX IF NOT EXISTS turns_opened ON turns(opened_ns);
             CREATE INDEX IF NOT EXISTS turns_status ON turns(status, opened_ns);
+            CREATE TABLE IF NOT EXISTS turn_terminal (
+                turn_id TEXT PRIMARY KEY, status TEXT NOT NULL,
+                reason TEXT NOT NULL, changed_ns INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS turn_terminal_cleanup AFTER DELETE ON turns
+            BEGIN
+                DELETE FROM turn_terminal WHERE turn_id=old.turn_id;
+            END;
             CREATE TABLE IF NOT EXISTS events (
                 event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 satellite TEXT NOT NULL, turn_id TEXT, utc_ns INTEGER NOT NULL,
@@ -356,6 +380,17 @@ class SQLiteStore:
             );
             CREATE INDEX IF NOT EXISTS pending_satellite ON pending(satellite);
             CREATE INDEX IF NOT EXISTS pending_arrival ON pending(arrival_ns);
+            CREATE TABLE IF NOT EXISTS pending_playback (
+                pending_id INTEGER PRIMARY KEY, satellite TEXT NOT NULL,
+                turn_id TEXT NOT NULL, arrival_ns INTEGER NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS pending_playback_turn
+                ON pending_playback(turn_id);
+            CREATE INDEX IF NOT EXISTS pending_playback_arrival
+                ON pending_playback(arrival_ns);
+            CREATE INDEX IF NOT EXISTS pending_playback_satellite
+                ON pending_playback(satellite);
             CREATE TABLE IF NOT EXISTS device_events (
                 device TEXT NOT NULL, boot TEXT NOT NULL, seq TEXT NOT NULL,
                 payload TEXT NOT NULL, stored_ns INTEGER NOT NULL,
@@ -366,8 +401,12 @@ class SQLiteStore:
                 device TEXT PRIMARY KEY, epoch INTEGER NOT NULL,
                 fingerprint TEXT NOT NULL
             );
-            UPDATE turns SET status='incomplete' WHERE status IN ('open','closing');
         """)
+        with self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self._mark_terminal(
+                "startup", self.now_ns(), "status IN ('open','closing')"
+            )
 
     async def _call[T](self, function: Callable[..., T], *args: object) -> T:
         self.loop = asyncio.get_running_loop()
@@ -653,11 +692,21 @@ class SQLiteStore:
     def _unmatched(self, event: TimingEvent) -> TimingEvent:
         data = {**event.data, "original_stage": event.stage}
         data.pop("pre_roll_ms", None)
-        event = replace(event, source="server", stage="unmatched", data=data)
+        event = replace(
+            event, turn_id=None, source="server", stage="unmatched", data=data
+        )
         return replace(event, data=safe_data(event))
 
     def _insert(self, event: TimingEvent) -> bool:
         stored_integer(event.t_utc_ns)
+        if event.source == "device" and event.turn_id is not None:
+            duplicate = self.connection.execute(
+                "SELECT 1 FROM events WHERE turn_id=? "
+                "AND json_extract(payload,'$.stage')=? LIMIT 1",
+                (event.turn_id, event.stage),
+            ).fetchone()
+            if duplicate is not None:
+                return self._insert(self._unmatched(event))
         transcript_omitted = False
         try:
             payload = self._encode(event)
@@ -682,10 +731,12 @@ class SQLiteStore:
             if limit:
                 self.turn_limits[event.satellite, limit] += 1
                 raise TurnLimitError(limit)
-            self.connection.execute(
-                "UPDATE turns SET status='incomplete' "
-                "WHERE turn_id=? AND status='open' AND opened_ns<=?",
-                (event.turn_id, self.now_ns() - 120_000_000_000),
+            now = self.now_ns()
+            self._mark_terminal(
+                "timeout",
+                now,
+                "turn_id=? AND status='open' AND opened_ns<=?",
+                (event.turn_id, now - TURN_LIFETIME_NS),
             )
             self._refresh_status(event.turn_id)
         self.connection.execute(
@@ -704,19 +755,153 @@ class SQLiteStore:
             "SET events_total=events_total+1",
             (event.satellite,),
         )
-        if event.turn_id and event.stage == "playback_end":
-            self.connection.execute(
-                "UPDATE turns SET status='closing',closed_ns=? "
-                "WHERE turn_id=? AND status='open'",
-                (self.now_ns(), event.turn_id),
-            )
         if event.turn_id and event.stage == "turn_superseded":
-            self.connection.execute(
-                "UPDATE turns SET status='incomplete' WHERE turn_id=?", (event.turn_id,)
+            self._mark_terminal(
+                "superseded_marker",
+                self.now_ns(),
+                "turn_id=? AND status='open'",
+                (event.turn_id,),
             )
         if event.turn_id:
             self._refresh_status(event.turn_id)
         return transcript_omitted
+
+    def _finish(self, turn_id: str, status: str, reason: str) -> None:
+        self._mark_terminal(
+            reason,
+            self.now_ns(),
+            "turn_id=? AND status IN ('open','closing')",
+            (turn_id,),
+            status=status,
+        )
+
+    def _mark_terminal(
+        self,
+        reason: str,
+        now: int,
+        where: str,
+        args: tuple[object, ...] = (),
+        *,
+        status: str = "incomplete",
+    ) -> None:
+        turns = self.connection.execute(
+            f"UPDATE turns SET status=? WHERE {where} RETURNING turn_id",
+            (status, *args),
+        ).fetchall()
+        self._write_terminal(turns, status, reason, now)
+
+    def _write_terminal(
+        self, turns: list[tuple[str]], status: str, reason: str, now: int
+    ) -> None:
+        self.connection.executemany(
+            "INSERT INTO turn_terminal(turn_id,status,reason,changed_ns) "
+            "VALUES(?,?,?,?) ON CONFLICT(turn_id) DO UPDATE SET "
+            "status=excluded.status,reason=excluded.reason,changed_ns=excluded.changed_ns",
+            ((turn_id, status, reason, now) for (turn_id,) in turns),
+        )
+
+    def _turn_events(self, turn_id: str) -> list[TimingEvent]:
+        return [
+            event
+            for raw, satellite in self.connection.execute(
+                "SELECT payload,satellite FROM events WHERE turn_id=?", (turn_id,)
+            )
+            if (event := self._decode_event(raw, satellite)) is not None
+        ]
+
+    def _buffer_playback(
+        self, event: TimingEvent, arrival_ns: int, turn_id: str
+    ) -> None:
+        self.connection.execute(
+            "INSERT INTO pending_playback(satellite,arrival_ns,payload,turn_id) "
+            "VALUES(?,?,?,?)",
+            (event.satellite, arrival_ns, self._encode(event), turn_id),
+        )
+
+    def _match_playback(self, satellite: str, turn_id: str) -> None:
+        pending = self.connection.execute(
+            "SELECT pending_id,arrival_ns,payload FROM pending_playback "
+            "WHERE satellite=? AND turn_id=?",
+            (satellite, turn_id),
+        ).fetchall()
+        if not pending:
+            return
+        now = self.now_ns()
+        row = self.connection.execute(
+            "SELECT payload,status,opened_ns FROM turns WHERE turn_id=?", (turn_id,)
+        ).fetchone()
+        active = (
+            row is not None and row[1] == "open" and row[2] > now - TURN_LIFETIME_NS
+        )
+        turn = self._decode_turn(row[0], satellite) if active else None
+        events = self._turn_events(turn_id) if turn is not None else []
+        boundary = None
+        if turn is not None:
+            if turn.turn_type == "tts_only":
+                # Device clock estimates can put a buffered start before the HA open.
+                boundary = -1
+            else:
+                earliest = min(
+                    (e.t_utc_ns for e in events if reply_marker(e)), default=None
+                )
+                if earliest is not None:
+                    boundary = max(earliest, row[2] - 1)
+        start = min(
+            (
+                e.t_utc_ns
+                for e in events
+                if e.stage == "playback_start"
+                and boundary is not None
+                and e.t_utc_ns > boundary
+            ),
+            default=None,
+        )
+        candidates = []
+        for pending_id, arrival, raw in pending:
+            event = self._decode_event(raw, satellite, "pending")
+            if event is None or turn is None or arrival <= now - REORDER_NS:
+                if event is not None:
+                    self._insert(self._unmatched(event))
+                self.connection.execute(
+                    "DELETE FROM pending_playback WHERE pending_id=?", (pending_id,)
+                )
+            else:
+                candidates.append((event, pending_id))
+        # Use event time because the device can send the end before the start.
+        candidates.sort(
+            key=lambda item: (item[0].t_utc_ns, item[0].stage == "playback_end")
+        )
+        closed = False
+        for event, pending_id in candidates:
+            is_start = event.stage == "playback_start"
+            eligible = (
+                boundary is not None
+                and event.t_utc_ns > boundary
+                and (is_start or (start is not None and event.t_utc_ns >= start))
+            )
+            if not closed and not eligible:
+                continue
+            if closed or (is_start and start is not None):
+                self._insert(self._unmatched(event))
+            else:
+                try:
+                    self._insert(replace(event, turn_id=turn_id))
+                except TurnLimitError:
+                    self._insert(self._unmatched(event))
+                else:
+                    if is_start:
+                        start = event.t_utc_ns
+                    else:
+                        self.connection.execute(
+                            "UPDATE turns SET status='closing',closed_ns=? "
+                            "WHERE turn_id=? AND status='open'",
+                            (self.now_ns(), turn_id),
+                        )
+                        self._refresh_status(turn_id)
+                        closed = True
+            self.connection.execute(
+                "DELETE FROM pending_playback WHERE pending_id=?", (pending_id,)
+            )
 
     def _refresh_status(self, turn_id: str) -> None:
         row = self.connection.execute(
@@ -727,16 +912,15 @@ class SQLiteStore:
             return
         turn = self._decode_turn(row[0], row[3])
         if turn is None:
-            self.connection.execute(
-                "UPDATE turns SET status='incomplete' WHERE turn_id=?", (turn_id,)
-            )
+            self._finish(turn_id, "incomplete", "invalid_turn")
             return
-        expected = {
-            "tts_first_text",
-            "tts_first_byte",
-            "playback_start",
-            "playback_end",
-        }
+        stages = {event.stage for event in self._turn_events(turn_id)}
+        tts_required = turn.turn_type == "tts_only" or any(
+            stage.startswith("tts_") for stage in stages
+        )
+        expected = set(PLAYBACK_STAGES)
+        if tts_required:
+            expected.update(("tts_first_text", "tts_first_byte"))
         if turn.turn_type == "voice":
             expected |= {
                 "wake_detected",
@@ -745,44 +929,41 @@ class SQLiteStore:
                 "end_decision",
                 "stt_final",
             }
-        stages = {
-            event.stage
-            for raw, satellite in self.connection.execute(
-                "SELECT payload,satellite FROM events WHERE turn_id=?", (turn_id,)
-            )
-            if (event := self._decode_event(raw, satellite)) is not None
-        }
-        if expected <= stages:
-            self.connection.execute(
-                "UPDATE turns SET status='complete' WHERE turn_id=?", (turn_id,)
-            )
-        elif row[2] <= self.now_ns() - 5_000_000_000:
-            self.connection.execute(
-                "UPDATE turns SET status='incomplete' WHERE turn_id=?", (turn_id,)
-            )
+        expired = row[2] <= self.now_ns() - CLOSING_GRACE_NS
+        # A turn with no TTS yet can get delayed synthesis timing during grace.
+        if expected <= stages and (tts_required or expired):
+            reason = "required_stages" if tts_required else "playback_without_tts"
+            self._finish(turn_id, "complete", reason)
+        elif expired:
+            self._finish(turn_id, "incomplete", "missing_stages")
 
     def _maintain(self) -> None:
         now = self.now_ns()
-        self.connection.execute(
-            "UPDATE turns SET status='incomplete' WHERE status='open' AND opened_ns<=?",
-            (now - 120_000_000_000,),
+        self._mark_terminal(
+            "timeout",
+            now,
+            "status='open' AND opened_ns<=?",
+            (now - TURN_LIFETIME_NS,),
         )
         for (turn_id,) in self.connection.execute(
             "SELECT turn_id FROM turns WHERE status='closing'"
         ).fetchall():
             self._refresh_status(turn_id)
-        expired = self.connection.execute(
-            "SELECT pending_id,payload,satellite FROM pending WHERE arrival_ns<=? "
-            "ORDER BY arrival_ns,pending_id",
-            (now - 5_000_000_000,),
-        ).fetchall()
-        for pending_id, raw, satellite in expired:
-            event = self._decode_event(raw, satellite, "pending")
-            if event is not None:
-                self._insert(self._unmatched(event))
-            self.connection.execute(
-                "DELETE FROM pending WHERE pending_id=?", (pending_id,)
-            )
+        expired = False
+        for table in ("pending", "pending_playback"):
+            entries = self.connection.execute(
+                f"SELECT pending_id,payload,satellite FROM {table} WHERE arrival_ns<=? "
+                "ORDER BY arrival_ns,pending_id",
+                (now - REORDER_NS,),
+            ).fetchall()
+            for pending_id, raw, satellite in entries:
+                event = self._decode_event(raw, satellite, "pending")
+                if event is not None:
+                    self._insert(self._unmatched(event))
+                self.connection.execute(
+                    f"DELETE FROM {table} WHERE pending_id=?", (pending_id,)
+                )
+            expired = expired or bool(entries)
         if expired:
             self._notify()
 
@@ -861,11 +1042,20 @@ class SQLiteStore:
                 is not None
             )
             if not superseded:
-                self.connection.execute(
-                    "UPDATE turns SET status='incomplete' "
-                    "WHERE satellite=? AND status IN ('open','closing')",
+                self._mark_terminal(
+                    "newer_open",
+                    now,
+                    "satellite=? AND status='open'",
                     (turn.satellite,),
                 )
+            late_open = (
+                superseded
+                or self.connection.execute(
+                    "SELECT 1 FROM events WHERE turn_id=? AND satellite=? LIMIT 1",
+                    (turn.turn_id, turn.satellite),
+                ).fetchone()
+                is not None
+            )
             self.connection.execute(
                 "INSERT INTO turns VALUES(?,?,?,?,?,NULL)",
                 (
@@ -875,7 +1065,7 @@ class SQLiteStore:
                         {
                             **asdict(turn),
                             "opened_utc_ns": opened,
-                            "late_open": opened < now,
+                            "late_open": late_open,
                             "received_parent_turn_id": received_parent,
                             "requested_opened_utc_ns": requested_opened,
                         }
@@ -884,22 +1074,35 @@ class SQLiteStore:
                     "incomplete" if superseded else "open",
                 ),
             )
-            if not superseded:
+            if superseded:
+                self._write_terminal(
+                    [(turn.turn_id,)], "incomplete", "stale_admission", now
+                )
+            else:
                 pending = self.connection.execute(
-                    "SELECT pending_id,payload FROM pending WHERE satellite=? "
-                    "ORDER BY pending_id",
+                    "SELECT pending_id,arrival_ns,payload FROM pending "
+                    "WHERE satellite=? ORDER BY pending_id",
                     (turn.satellite,),
                 ).fetchall()
-                for pending_id, raw in pending:
+                for pending_id, arrival, raw in pending:
                     event = self._decode_event(raw, turn.satellite, "pending")
                     if event is not None:
-                        try:
-                            self._insert(replace(event, turn_id=turn.turn_id))
-                        except TurnLimitError:
+                        if event.stage in PLAYBACK_STAGES:
+                            self._buffer_playback(event, arrival, turn.turn_id)
+                        elif (
+                            event.stage in PRE_ROLL_STAGES
+                            and event.t_utc_ns < opened - REORDER_NS
+                        ):
                             self._insert(self._unmatched(event))
+                        else:
+                            try:
+                                self._insert(replace(event, turn_id=turn.turn_id))
+                            except TurnLimitError:
+                                self._insert(self._unmatched(event))
                     self.connection.execute(
                         "DELETE FROM pending WHERE pending_id=?", (pending_id,)
                     )
+                self._match_playback(turn.satellite, turn.turn_id)
         self.device_write_failed = False
         if removal is not None:
             self.removed_parents[turn.satellite] += 1
@@ -944,7 +1147,15 @@ class SQLiteStore:
             return
         with self.connection:
             self.connection.execute("BEGIN IMMEDIATE")
-            transcript_omitted = self._insert(self._sanitize(event))
+            event = self._sanitize(event)
+            transcript_omitted = False
+            if event.turn_id is not None and event.stage in PLAYBACK_STAGES:
+                self._buffer_playback(event, self.now_ns(), event.turn_id)
+                self._match_playback(event.satellite, event.turn_id)
+            else:
+                transcript_omitted = self._insert(event)
+                if event.turn_id is not None and reply_marker(event):
+                    self._match_playback(event.satellite, event.turn_id)
         self.device_write_failed = False
         if transcript_omitted:
             self.transcript_omissions[event.satellite] += 1
@@ -962,23 +1173,97 @@ class SQLiteStore:
         self.device_write_failed = False
         self._notify()
 
-    def _append_device_rows(self, event: TimingEvent, arrival_ns: int) -> None:
-        stored_integer(arrival_ns)
+    def _device_pre_roll_turn(
+        self, event: TimingEvent, arrival_ns: int, now: int
+    ) -> str | None:
+        # The device can report wake before HA opens the pipeline.
         row = self.connection.execute(
-            "SELECT turn_id,opened_ns FROM turns "
-            "WHERE satellite=? AND ((status='open' AND opened_ns>?) "
-            "OR (status='closing' AND closed_ns>?)) "
-            "ORDER BY opened_ns DESC LIMIT 1",
+            "SELECT t.turn_id FROM turns t WHERE t.satellite=? "
+            "AND t.opened_ns>? AND t.opened_ns<=? "
+            "AND ((t.status='open' AND t.opened_ns>? AND t.opened_ns-?<?) "
+            "OR (t.status='closing' AND t.closed_ns>?)) "
+            "AND (?='wake_detected' OR EXISTS ("
+            "SELECT 1 FROM events e WHERE e.turn_id=t.turn_id "
+            "AND json_extract(e.payload,'$.stage')='wake_detected' "
+            "AND e.utc_ns BETWEEN t.opened_ns-? AND ?)) "
+            "ORDER BY t.opened_ns LIMIT 1",
             (
                 event.satellite,
-                self.now_ns() - 120_000_000_000,
-                self.now_ns() - 5_000_000_000,
+                event.t_utc_ns,
+                min(event.t_utc_ns + REORDER_NS, 2**63 - 1),
+                now - TURN_LIFETIME_NS,
+                REORDER_NS,
+                arrival_ns,
+                now - CLOSING_GRACE_NS,
+                event.stage,
+                REORDER_NS,
+                event.t_utc_ns,
             ),
         ).fetchone()
+        return row[0] if row is not None else None
+
+    def _append_device_rows(self, event: TimingEvent, arrival_ns: int) -> None:
+        stored_integer(arrival_ns)
+        stored_integer(event.t_utc_ns)
+        now = self.now_ns()
+        row = self.connection.execute(
+            "SELECT turn_id,opened_ns FROM turns "
+            "WHERE satellite=? AND status='open' AND opened_ns>? "
+            "ORDER BY opened_ns DESC LIMIT 1",
+            (event.satellite, now - TURN_LIFETIME_NS),
+        ).fetchone()
+        if row is not None and row[1] >= arrival_ns + REORDER_NS:
+            row = None
         event = replace(event, data=safe_data(event))
-        if row is not None and row[1] < arrival_ns + 5_000_000_000:
-            self._insert(replace(event, turn_id=row[0]))
-        elif arrival_ns <= self.now_ns() - 5_000_000_000:
+        if event.stage in PRE_ROLL_STAGES and (row is None or event.t_utc_ns < row[1]):
+            pre_roll = self._device_pre_roll_turn(event, arrival_ns, now)
+            if pre_roll is not None:
+                self._insert(replace(event, turn_id=pre_roll))
+                return
+        if event.stage not in PLAYBACK_STAGES and (
+            row is None or event.t_utc_ns < row[1]
+        ):
+            # Input during playback may be for the next turn before its wake arrives.
+            cutoff_stage = (
+                "playback_start"
+                if event.stage == "wake_detected"
+                or (
+                    event.stage == "mic_open"
+                    and row is not None
+                    and event.t_utc_ns >= row[1] - REORDER_NS
+                )
+                else "playback_end"
+            )
+            closing = self.connection.execute(
+                "SELECT t.turn_id FROM turns t "
+                "WHERE t.satellite=? AND t.status='closing' "
+                "AND t.closed_ns>? AND t.opened_ns<=? AND EXISTS ("
+                "SELECT 1 FROM events e WHERE e.turn_id=t.turn_id AND e.utc_ns>=? "
+                "AND json_extract(e.payload,'$.stage')=?) "
+                "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.turn_id=t.turn_id "
+                "AND json_extract(e.payload,'$.stage')=?) "
+                "ORDER BY t.opened_ns DESC LIMIT 1",
+                (
+                    event.satellite,
+                    now - CLOSING_GRACE_NS,
+                    event.t_utc_ns,
+                    event.t_utc_ns,
+                    cutoff_stage,
+                    event.stage,
+                ),
+            ).fetchone()
+            if closing is not None:
+                self._insert(replace(event, turn_id=closing[0]))
+                return
+        if row is not None and (
+            event.stage not in PRE_ROLL_STAGES or event.t_utc_ns >= row[1] - REORDER_NS
+        ):
+            if event.stage in PLAYBACK_STAGES:
+                self._buffer_playback(event, arrival_ns, row[0])
+                self._match_playback(event.satellite, row[0])
+            else:
+                self._insert(replace(event, turn_id=row[0]))
+        elif arrival_ns <= now - REORDER_NS:
             self._insert(self._unmatched(event))
         else:
             self.connection.execute(
@@ -992,7 +1277,10 @@ class SQLiteStore:
     def _get_turn(self, turn_id: str) -> TurnRecord | None:
         self._maintain_transaction()
         row = self.connection.execute(
-            "SELECT payload,status,satellite FROM turns WHERE turn_id=?", (turn_id,)
+            "SELECT t.payload,t.status,t.satellite,m.reason,m.changed_ns FROM turns t "
+            "LEFT JOIN turn_terminal m ON m.turn_id=t.turn_id AND m.status=t.status "
+            "WHERE t.turn_id=?",
+            (turn_id,),
         ).fetchone()
         if row is None:
             return None
@@ -1005,6 +1293,9 @@ class SQLiteStore:
         value: TurnRecord = payload
         value["conversation_id"] = turn.conversation_id
         value["status"] = "open" if row[1] == "closing" else row[1]
+        if row[3] is not None:
+            value["status_reason"] = row[3]
+            value["status_changed_utc_ns"] = row[4]
         value["events"] = [
             json.loads(raw)
             for raw, satellite in self.connection.execute(
@@ -1014,6 +1305,12 @@ class SQLiteStore:
             )
             if self._decode_event(raw, satellite) is not None
         ]
+        value["tts_coverage"] = (
+            "observed"
+            if row[3] != "playback_without_tts"
+            and any(event["stage"].startswith("tts_") for event in value["events"])
+            else "not_observed"
+        )
         return value
 
     async def export(
@@ -1114,10 +1411,12 @@ class SQLiteStore:
                 "SELECT coalesce(sum(events_total),0) FROM counters WHERE 1=1" + clause,
                 parameters,
             ).fetchone()[0],
-            "pending_events": self.connection.execute(
-                "SELECT count(*) FROM pending WHERE 1=1" + clause,
-                parameters,
-            ).fetchone()[0],
+            "pending_events": sum(
+                self.connection.execute(
+                    f"SELECT count(*) FROM {table} WHERE 1=1" + clause, parameters
+                ).fetchone()[0]
+                for table in ("pending", "pending_playback")
+            ),
             "unmatched_events": self.connection.execute(
                 "SELECT count(*) FROM events "
                 "WHERE json_extract(payload, '$.stage')='unmatched'" + clause,

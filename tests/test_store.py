@@ -152,6 +152,7 @@ def test_replayed_older_open_keeps_newer_turn_completable(tmp_path, newer_status
         try:
             await store.open_turn(newer)
             if newer_status == "closing":
+                await append("playback_start", "device")
                 await append("playback_end", "device")
             assert await store._call(stored_status) == newer_status
             await store.open_turn(older)
@@ -159,8 +160,8 @@ def test_replayed_older_open_keeps_newer_turn_completable(tmp_path, newer_status
             assert await store._call(stored_status) == newer_status
             await append("tts_first_text", "integration")
             await append("tts_first_byte", "server")
-            await append("playback_start", "device")
             if newer_status == "open":
+                await append("playback_start", "device")
                 await append("playback_end", "device")
             assert (await store.get_turn(newer.turn_id))["status"] == "complete"
             recorded = await store.get_turn(older.turn_id)
@@ -377,7 +378,9 @@ def test_store_restart_retention_cursor_and_isolation(tmp_path):
         assert (await store.diagnostics())["incomplete_turns"] == 1
         await store.append(replace(event, stage="playback_end", t_utc_ns=now[0] + 1))
         resumed = store.events("satellite-a", first[0]["event_id"])
-        assert (await anext(resumed))["event"]["stage"] == "playback_end"
+        unmatched = (await anext(resumed))["event"]
+        assert unmatched["stage"] == "unmatched"
+        assert unmatched["data"]["original_stage"] == "playback_end"
         await resumed.aclose()
         now[0] += 86_400_000_000_001
         await store.maintain()
@@ -603,7 +606,7 @@ def test_turn_completeness_and_reorder_deadline(tmp_path, turn_type):
                             turn.satellite,
                             STAGE_OWNERS[stage]["server"],
                             stage,
-                            now[0],
+                            now[0] + int(stage in {"playback_start", "playback_end"}),
                             "proxy",
                             7,
                         )
@@ -819,7 +822,12 @@ def test_refused_device_boot_keeps_clock_and_sequence_state(tmp_path):
             await store._call(execute, "DROP TRIGGER refuse_event")
             later = replace(
                 device,
-                event={**device.event, "seq": 1, "device_ms": 2000},
+                event={
+                    **device.event,
+                    "seq": 1,
+                    "device_ms": 2000,
+                    "stage": "mic_open",
+                },
                 arrival_ns=now + 2_000_000_000,
             )
             assert await store.accept_device(registry, later, gateway.convert)

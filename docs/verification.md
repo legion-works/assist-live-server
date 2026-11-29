@@ -5350,3 +5350,11 @@ A `201` response or an incorrect list does not replace the current list. A TTS e
 ### 2026-11-29 review follow-up
 
 A voice list whose JSON nesting exceeds the decoder limit raises `RecursionError`. The provider now counts that as a failed refresh and keeps the configured voices, also at startup. `test_too_deep_initial_catalog_keeps_configured_voices` failed before the change and passes after it.
+
+## Turn status and playback timing
+
+Synthetic store tests distinguish reply playback from earlier playback and from an end without a start. They also check replies without TTS timing, the five-second interval after playback, and late turn admission. Each of the four checks gave a failure before the repair and with its test mutation. The store, measurement, and protocol tests gave `342 passed`.
+
+Review tests check late device timing, supersession during the five-second interval, pre-open announcement timing, and TTS timing after completion. The store, measurement, and protocol tests gave `350 passed`. Each of the four test mutations caused a failure.
+
+Wake timing tests check the next turn, a wake with a time before open, the five-second limit, and duplicate events. The store, measurement, and protocol tests gave `362 passed`. Each of the four test mutations caused a failure.
