@@ -1179,7 +1179,9 @@ Known limits of these rules:
 - Device playback events have no turn or playback identifier. The server gives them to a turn by event time only. Thus overlapping playback (for example a chime near the reply) can go to an incorrect turn.
 - If an open turn has a wake or microphone event, the server records the wake and microphone events of the next command as `unmatched` when they come before its open. The next turn can then end as `incomplete` with `missing_stages`.
 - The integration closes its own copy of a turn with a similar but separate playback rule. In rare timing, the integration can leave a turn open that the server completed, and a follow-up turn then has no parent ID.
-- A server rollback can change completed turns to `incomplete` when Home Assistant loads its saved IDs for open turns.
+- Server images before `1d3559d` can change completed turns to `incomplete` when Home Assistant loads its saved IDs for open turns. Later images change only `open` turns this way.
+- At startup, the server marks turns that wait in their five-second `closing` interval as `incomplete` with reason `startup`, also when their playback ended. Wait at least five seconds after the last playback before you change the server image.
+- The device reports one playback state for media and announcements. When an announcement plays during music, the device sends no playback events for it, and the turn ends at its time limit. A reply that does not start within the device's 15 s playback limit also has no playback events.
 
 These limits affect turn records and measurements only. They do not change audio, transcripts, or replies.
 They do not keep `data.pre_roll_ms`, because an unmatched record has no turn audio.
