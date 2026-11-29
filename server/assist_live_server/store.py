@@ -558,9 +558,7 @@ class SQLiteStore:
                     ),
                 )
                 # Reserve the unique key before the clock prepares a sample.
-                event, commit_conversion = convert(
-                    replace(device, new_boot=original.boot != device.event["boot"])
-                )
+                event, commit_conversion = convert(device)
                 self.connection.execute(
                     "UPDATE device_events SET payload=? "
                     "WHERE device=? AND boot=? AND seq=?",

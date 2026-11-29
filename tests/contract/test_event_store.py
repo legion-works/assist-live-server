@@ -606,6 +606,7 @@ def test_application_restart_loads_durable_replay_before_ingress(tmp_path):
         credentials = tmp_path / "credentials"
         registry = Registry(credentials)
         registry.bind("satellite-a", "satellite-a", b"synthetic-device-key")
+        registry.add_token("synthetic-integration-token", ["satellite-a"])
         path = tmp_path / "timing.db"
         for restart in [False, True]:
             if restart:
@@ -614,9 +615,11 @@ def test_application_restart_loads_durable_replay_before_ingress(tmp_path):
             ingress = TimingIngress(registry)
             runner = web.AppRunner(create_app(registry, store, ingress=ingress))
             await runner.setup()
+            socket = tmp_path / "service.sock"
+            await web.UnixSite(runner, socket).start()
             try:
                 first = packet(0)
-                second = json.loads(packet(0))
+                second = json.loads(packet(3))
                 second.pop("tag")
                 second["boot"] = 2
                 from assist_live_server.auth import sign_event
@@ -632,8 +635,15 @@ def test_application_restart_loads_durable_replay_before_ingress(tmp_path):
                     async with asyncio.timeout(HANG_GUARD):
                         await ingress.queue.join()
                     assert ingress.accepted - before == int(expected)
-                async with asyncio.timeout(HANG_GUARD):
-                    await ingress.queue.join()
+                async with (
+                    ClientSession(connector=UnixConnector(path=socket)) as session,
+                    session.get(
+                        "http://service.invalid/metrics",
+                        headers={"Authorization": "Bearer synthetic-integration-token"},
+                    ) as response,
+                ):
+                    assert response.status == 200
+                    assert "assist_live_sequence_gaps 3\n" in await response.text()
             finally:
                 await runner.cleanup()
                 store.close()

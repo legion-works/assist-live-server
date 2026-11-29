@@ -33,12 +33,10 @@ class EndDecisionWait:
 
 @dataclass
 class Metrics:
-    sequence_gaps: int = 0
     maintenance_errors_total: int = 0
 
     def render(self, counts: dict[str, int]) -> str:
         values = {
-            "sequence_gaps": self.sequence_gaps,
             "maintenance_errors_total": self.maintenance_errors_total,
             **counts,
         }

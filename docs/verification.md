@@ -5336,3 +5336,7 @@ Checked the release, recovery, and health instructions against the current workf
 On the base version, the server did not receive `end` or a peer close when the text queue was full. With the repair, the provider gets 4,096 four-character frames in order. One character above the turn limit closes the stream with `TTS text limit exceeded`. The TTS contract, heartbeat, and ElevenLabs checks gave `195 passed`. In test copies, removal of the queue wait timer or the text limit caused a failure.
 
 The stall timer lets a provider continue to get text for more than one input interval. A peer close stops a provider that waits for text with an empty queue. The test also receives a heartbeat during that wait. The TTS contract, heartbeat, and ElevenLabs checks gave `197 passed`. A timer based on frame arrival times caused the slow drain test to give a failure.
+
+## Device clock and missing sequences
+
+The selected tests gave `126 passed`. After a restart, the metrics test shows the same count of missing sequences. A refused event does not change the clock window. The next accepted boot starts a new window. In a test copy, keeping the previous window after a boot change gave one failure.

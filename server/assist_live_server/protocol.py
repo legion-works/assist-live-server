@@ -73,7 +73,6 @@ class AudioBackend(Protocol):
 class DeviceEvent:
     satellite: str
     event: dict[str, Any]
-    new_boot: bool
     arrival_ns: int
     result: asyncio.Future[bool] | None = None
     credential_epoch: int = 0
@@ -119,7 +118,7 @@ class TimingIngress:
                 self.refused += 1
                 return False
             self.queue.put_nowait(
-                DeviceEvent(satellite, event, False, arrival_ns, result, credentials[2])
+                DeviceEvent(satellite, event, arrival_ns, result, credentials[2])
             )
             return True
         except ValueError, TypeError, KeyError, RecursionError:

@@ -24,7 +24,6 @@ def test_pending_identity_expiry_quality_and_ingress_arrival(tmp_path):
                     "stage": stage,
                     "data": {"quality": "proxy"},
                 },
-                seq == 0,
                 arrival,
             )
 
@@ -43,9 +42,7 @@ def test_pending_identity_expiry_quality_and_ingress_arrival(tmp_path):
         rows = [r async for r in store.export("satellite-a", 0)]
         assert rows[-1]["event"]["quality"] == "proxy"
         assert rows[-1]["event"]["uncertainty_ms"] == 960
-        assert gateway.metrics.sequence_gaps == 1
         await gateway.accept(device(1, 3_040_000_000, device_ms=1050))
-        assert gateway.metrics.sequence_gaps == 0
         now[0] = 9_000_000_000
         await store.maintain()
         rows = [r async for r in store.export("satellite-a", 0)]
@@ -121,7 +118,6 @@ def test_device_quality_cannot_break_ingress_consumer(tmp_path):
                         "stage": "wake_detected",
                         "data": {"quality": ["measured"]},
                     },
-                    True,
                     1_000_000_000,
                 )
             )

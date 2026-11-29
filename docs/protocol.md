@@ -382,8 +382,8 @@ The acceptance task continues after an interval, from 100 ms to a maximum of fiv
 The maintenance task also counts and logs errors and continues with a bounded interval.
 Shutdown refuses new queue entries, counts discarded events, and resolves pending acceptance results as `false`.
 
-The queue record includes `new_boot` so the clock consumer can start a new window.
-It also includes `arrival_ns`, the UTC nanoseconds when the adapter receives the event, before the queue wait.
+The clock consumer starts a new window when the event's `boot` ID changes.
+The queue record includes `arrival_ns`, the UTC nanoseconds when the adapter receives the event, before the queue wait.
 
 `REPLAY_WINDOW=4096` sets the anti-replay window width.
 The algorithm follows the sliding-window rule in [RFC 4303 section 3.4.3](https://www.rfc-editor.org/rfc/rfc4303#section-3.4.3).
@@ -1160,7 +1160,8 @@ Client `0.1.0a2` can end the iteration without an error on a WebSocket close.
 Subscriptions, queries, exports, audio, and event writes apply the same satellite authorization.
 
 `TurnStore` specifies the store interface. `SQLiteStore` supplies the SQLite implementation with 30-day retention by default.
-Retention uses server storage time, not a device-supplied timestamp. Replay state stays for the secret lifetime.
+Event rows expire based on server storage time (`stored_ns`), not the device timestamp.
+Turn rows expire based on the turn's open time (`opened_ns`). Replay state stays for the secret lifetime.
 The maintenance task checks retention each minute, not in event-acceptance transactions.
 
 `GET /metrics` supplies Prometheus text with the integration token's satellite access checks.

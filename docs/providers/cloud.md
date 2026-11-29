@@ -40,7 +40,10 @@ A `failed` event for that item, or an `error` event, gives `stt_failed`.
 `final_redecodes` is `False`, so transcript replacement does not apply.
 The model supplies no word times or confidence scores.
 
-The adapter imports the limits that the Deepgram adapter uses. The Deepgram adapter sets 128 received messages and 4096 UTF-8 bytes in one transcript event. The client protocol sets 16000 JSON-escaped transcript bytes.
+The OpenAI adapter has a limit of 128 received messages of all types.
+Deepgram has the same limit, but only for `Results` messages with `is_final: true` (see [Adapter contracts](#adapter-contracts)).
+The OpenAI adapter limits the transcript text in one event to 4096 UTF-8 bytes.
+The client protocol sets a limit of 16000 JSON-escaped bytes for the transcript.
 The complete transcript budget includes all kept items and separator spaces.
 
 The WebSocket message limit is 262144 bytes. The wait for the last transcript has a 15-second default limit.
@@ -215,7 +218,7 @@ The gateway controls turn and quiet-period limits. `finish` has a bounded wait f
 
 Remote transcript retention has three limits:
 
-- A maximum of 128 `is_final=true` messages, with empty messages in this count.
+- A maximum of 128 `Results` messages with `is_final: true`. A result with an empty transcript counts also.
 - A maximum of 4096 UTF-8 bytes in one committed or interim segment.
 - A maximum of 16000 JSON-escaped bytes in the complete transcript, with separator spaces and the current interim segment in this count.
 

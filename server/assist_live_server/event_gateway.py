@@ -18,7 +18,6 @@ class EventGateway:
     def __init__(self, store: TurnStore) -> None:
         self.store = store
         self.clocks: dict[str, ClockWindow] = {}
-        self.sequences: dict[str, tuple[int, int, int]] = {}
         self.metrics = Metrics()
         self.acceptance_failed = False
 
@@ -37,11 +36,6 @@ class EventGateway:
         stamp, uncertainty = clock.observe(
             raw["boot"], raw["device_ms"], device.arrival_ns
         )
-        previous = self.sequences.get(device.satellite, (raw["boot"], -1, 0))
-        boot, high, received = previous
-        if boot != raw["boot"]:
-            high, received = -1, 0
-        sequence = (raw["boot"], max(high, raw["seq"]), received + 1)
         quality: Literal["measured", "proxy", "estimate"] = "proxy"
         if raw["data"].get("quality") == "measured":
             quality = "measured"
@@ -62,10 +56,6 @@ class EventGateway:
 
         def commit() -> None:
             self.clocks[device.satellite] = clock
-            self.sequences[device.satellite] = sequence
-            self.metrics.sequence_gaps = sum(
-                high + 1 - received for _, high, received in self.sequences.values()
-            )
 
         return event, commit
 

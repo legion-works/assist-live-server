@@ -41,17 +41,6 @@ MODEL_SUFFIXES = {
 PROJECT_LABEL = (
     "Project code: Apache-2.0; third-party components: see /app/THIRD_PARTY_NOTICES.md"
 )
-MODEL_PACKAGES = {
-    "numpy",
-    "onnxruntime",
-    "onnx-asr",
-    "piper-tts",
-    "torch",
-    "transformers",
-    "sherpa-onnx",
-    "kokoro",
-    "silero-vad",
-}
 
 
 PACKAGE_IDS = {

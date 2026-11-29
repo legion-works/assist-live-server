@@ -282,7 +282,6 @@ def test_retention_and_status_queries_use_indexes_and_acceptance_has_no_scans(tm
                     "stage": "mic_open",
                     "data": {},
                 },
-                False,
                 store.now_ns(),
             )
             assert await store.accept_device(registry, event, gateway.convert)
@@ -548,7 +547,6 @@ def test_worker_keeps_replay_and_event_atomic_without_blocking_loop(
                 "stage": "wake_detected",
                 "data": {},
             },
-            True,
             1_000_000_000,
         )
         gateway = EventGateway(store)
@@ -708,7 +706,6 @@ def test_one_writer_prevents_overlapping_acceptance(tmp_path, monkeypatch):
                 "stage": "wake_detected",
                 "data": {},
             },
-            True,
             1_000_000_000,
         )
         gateway = EventGateway(store)
@@ -756,7 +753,6 @@ def test_device_transaction_failure_and_unique_guard(tmp_path):
                 "stage": "wake_detected",
                 "data": {},
             },
-            True,
             1_000_000_000,
         )
         gateway = EventGateway(store)
@@ -770,10 +766,9 @@ def test_device_transaction_failure_and_unique_guard(tmp_path):
             assert await store.accept_device(registry, device, gateway.convert)
             registry.replay["satellite-a"] = ReplayState()
             samples = list(gateway.clocks["satellite-a"].samples)
-            sequences = gateway.sequences.copy()
             assert not await store.accept_device(registry, device, gateway.convert)
             assert list(gateway.clocks["satellite-a"].samples) == samples
-            assert gateway.sequences == sequences
+            assert registry.replay["satellite-a"] == ReplayState()
             assert (await store.diagnostics())["pending_events"] == 1
         finally:
             store.close()
@@ -803,7 +798,6 @@ def test_refused_device_boot_keeps_clock_and_sequence_state(tmp_path):
                 "stage": "wake_detected",
                 "data": {},
             },
-            True,
             now,
         )
 
@@ -821,7 +815,7 @@ def test_refused_device_boot_keeps_clock_and_sequence_state(tmp_path):
             refused = replace(device, event={**device.event, "boot": 2, "seq": 9})
             assert not await store.accept_device(registry, refused, gateway.convert)
             assert registry.replay["satellite-a"].boot == 1
-            assert gateway.metrics.sequence_gaps == 0
+            assert registry.missing("satellite-a") == 0
             await store._call(execute, "DROP TRIGGER refuse_event")
             later = replace(
                 device,
@@ -836,7 +830,20 @@ def test_refused_device_boot_keeps_clock_and_sequence_state(tmp_path):
                 (0, now),
                 (1, now + 1_000_000_000),
             ]
-            assert gateway.metrics.sequence_gaps == 0
+            assert registry.missing("satellite-a") == 0
+
+            rebooted = replace(refused, arrival_ns=now + 3_000_000_000)
+
+            def convert(queued):
+                assert queued is rebooted
+                observed, commit = gateway.convert(queued)
+                assert observed.t_utc_ns == rebooted.arrival_ns
+                assert observed.uncertainty_ms == 0
+                return observed, commit
+
+            assert await store.accept_device(registry, rebooted, convert)
+            assert registry.replay["satellite-a"].boot == 2
+            assert registry.missing("satellite-a") == 9
         finally:
             store.close()
 
@@ -912,7 +919,6 @@ def test_rotation_credential_write_failure_keeps_replay_and_key(tmp_path, monkey
                 "stage": "wake_detected",
                 "data": {},
             },
-            True,
             store.now_ns(),
         )
 
