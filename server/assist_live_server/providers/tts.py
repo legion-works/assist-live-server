@@ -12,6 +12,8 @@ from assist_live_client.models import TTSItem
 from ..destinations import Destination
 from ..spoken import SpokenText, check_sentence_size
 
+MAX_TEXT_CHARACTERS = 16384
+
 
 class TTSBusyError(RuntimeError):
     """The TTS executor has four admitted sentences."""

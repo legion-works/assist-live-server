@@ -124,6 +124,223 @@ def test_tts_post_end_output_deadline(store, turn_id, monkeypatch, mode):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "enqueue_timeout",
+        "end_timeout",
+        "progress",
+        "staggered",
+        "close",
+        "empty_close",
+        "text_limit",
+    ],
+)
+def test_tts_full_text_queue(store, turn_id, monkeypatch, mode):
+    from aiohttp import ClientSession, ClientWSTimeout, WSMsgType, web
+    from aiohttp.test_utils import TestServer
+    from assist_live_client import (
+        AssistLiveClient,
+        TTSAudio,
+        TTSFormat,
+        TTSSentenceEnd,
+        TurnOpen,
+    )
+    from assist_live_client.protocol import encode_control
+    from assist_live_server import app
+    from assist_live_server.auth import Registry
+
+    from tests import loop_clock
+
+    monkeypatch.setattr(app, "TEXT_IDLE_TIMEOUT", 4.0)
+    monkeypatch.setattr(app, "TURN_TIMEOUT", 2.0)
+    monkeypatch.setattr(loop_clock, "STOP_LIMIT", 3.0)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        clock = LoopClock(monkeypatch)
+        elapsed = 0.0
+        monkeypatch.setattr(loop, "time", lambda: clock.time() + elapsed)
+        started, full, end_seen, later_seen, resume, drained, finish, stopped = (
+            asyncio.Event() for _ in range(8)
+        )
+        parts = [f"{index}. " for index in range(19)]
+        if mode in {"progress", "text_limit"}:
+            count = 4096 if mode == "progress" else 4095
+            parts = [f"é{index:03x}" for index in range(count)]
+        receive = web.WebSocketResponse.receive
+
+        async def observe_receive(ws, *args, **kwargs):
+            message = await receive(ws, *args, **kwargs)
+            if message.type == WSMsgType.TEXT:
+                control = message.json()
+                if control.get("text") == parts[16]:
+                    full.set()
+                elif control.get("text") == "Later. ":
+                    later_seen.set()
+                elif control["type"] == "end":
+                    end_seen.set()
+            return message
+
+        monkeypatch.setattr(web.WebSocketResponse, "receive", observe_receive)
+
+        class Provider:
+            async def stream(self, text, voice):
+                try:
+                    yield TTSFormat("pcm_s16le", 16000, 1, 2)
+                    if mode == "empty_close":
+                        started.set()
+                        await anext(text)
+                        pytest.fail("empty backlog yielded text")
+                    if mode != "progress":
+                        assert await anext(text) == "One."
+                    started.set()
+                    if mode == "staggered":
+                        for sentence, part in enumerate(parts[:3]):
+                            await resume.wait()
+                            resume.clear()
+                            assert await anext(text) == part
+                            yield TTSAudio(b"\x01\0")
+                            yield TTSSentenceEnd(sentence)
+                        assert [part async for part in text] == parts[3:]
+                        return
+                    await resume.wait()
+                    yield TTSAudio(b"\x01\0")
+                    yield TTSSentenceEnd(0)
+                    assert [part async for part in text] == parts
+                    drained.set()
+                    await finish.wait()
+                    yield TTSAudio(b"\x02\0")
+                    yield TTSSentenceEnd(1)
+                finally:
+                    stopped.set()
+
+        registry = Registry()
+        registry.bind("satellite-a", "satellite-a", b"test-device-secret")
+        registry.add_token("test-token", ["satellite-a"])
+        async with (
+            TestServer(
+                app.create_app(registry, store, tts_provider=Provider())
+            ) as server,
+            ClientSession() as session,
+            AssistLiveClient(
+                str(server.make_url("/")), "test-token", session=session
+            ) as client,
+        ):
+            await client.open_turn(
+                TurnOpen(turn_id, "satellite-a", "tts_only", None, None)
+            )
+            async with session.ws_connect(
+                server.make_url("/v1/audio"),
+                headers={"Authorization": "Bearer test-token"},
+                timeout=ClientWSTimeout(ws_close=1),
+            ) as ws:
+
+                async def next_frame():
+                    async with asyncio.timeout(1):
+                        while True:
+                            message = await ws.receive()
+                            if (
+                                message.type != WSMsgType.TEXT
+                                or message.json()["type"] != "heartbeat"
+                            ):
+                                return message
+
+                async def text(part):
+                    await ws.send_json(encode_control("text", turn_id, text=part))
+
+                async def wait_for_event(event):
+                    try:
+                        async with asyncio.timeout(1):
+                            await event.wait()
+                    except TimeoutError:
+                        await session.close()
+                        raise
+
+                async def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+                    ready = asyncio.Event()
+                    loop.call_at(loop.time(), ready.set)
+                    await ready.wait()
+
+                await ws.send_json(
+                    encode_control(
+                        "negotiate", turn_id, mode="tts", capabilities=["tts"]
+                    )
+                )
+                assert (await next_frame()).json()["type"] == "negotiated"
+                assert (await next_frame()).json()["type"] == "format"
+                with clock.stopped():
+                    if mode == "empty_close":
+                        await wait_for_event(started)
+                        await advance(0.25)
+                        assert (await ws.receive_json(timeout=1))["type"] == "heartbeat"
+                        await asyncio.wait_for(ws.close(), 0.5)
+                        await wait_for_event(stopped)
+                        return
+                    if mode != "progress":
+                        await text("One.")
+                    await asyncio.wait_for(started.wait(), 1)
+                    if mode == "progress":
+                        await text("")
+                    for part in parts:
+                        await text(part)
+                    if mode == "text_limit":
+                        await text("x")
+                    if mode in {"end_timeout", "progress", "staggered"}:
+                        await ws.send_json(encode_control("end", turn_id))
+                        await wait_for_event(end_seen)
+                    await asyncio.wait_for(full.wait(), 1)
+
+                    if mode == "close":
+                        await asyncio.wait_for(ws.close(), 0.5)
+                        await asyncio.wait_for(stopped.wait(), 1)
+                    elif mode == "text_limit":
+                        closed = await next_frame()
+                        assert (closed.type, closed.data, closed.extra) == (
+                            WSMsgType.CLOSE,
+                            1008,
+                            "TTS text limit exceeded",
+                        )
+                    elif mode == "staggered":
+                        for sentence in range(3):
+                            await advance(1.5)
+                            resume.set()
+                            assert (await next_frame()).type == WSMsgType.BINARY
+                            marker = (await next_frame()).json()
+                            assert (marker["type"], marker["sentence"]) == (
+                                "sentence_end",
+                                sentence,
+                            )
+                        assert (await next_frame()).json()["type"] == "end"
+                    elif mode == "progress":
+                        await advance(1.5)
+                        resume.set()
+                        assert (await next_frame()).type == WSMsgType.BINARY
+                        assert (await next_frame()).json()["type"] == "sentence_end"
+                        await asyncio.wait_for(drained.wait(), 1)
+                        await advance(1.5)
+                        finish.set()
+                        assert (await next_frame()).type == WSMsgType.BINARY
+                        assert (await next_frame()).json()["type"] == "sentence_end"
+                        assert (await next_frame()).json()["type"] == "end"
+                    else:
+                        if mode == "enqueue_timeout":
+                            await advance(3)
+                            await text("Later. ")
+                            await wait_for_event(later_seen)
+                        await advance(1.5 if mode == "enqueue_timeout" else 2.5)
+                        closed = await next_frame()
+                        assert (closed.type, closed.data, closed.extra) == (
+                            WSMsgType.CLOSE,
+                            1008,
+                            "audio timeout",
+                        )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("covering", [False, True])
 def test_gateway_positions_are_opt_in_and_cover_all_input(turn_id, enabled, covering):

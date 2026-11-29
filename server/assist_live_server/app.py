@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, replace
 from typing import Any
@@ -54,7 +55,7 @@ from .protocol import (
     stored_integer,
 )
 from .providers.stt import final_admission_refusals_total, hint_build_waits_total
-from .providers.tts import TTSProvider
+from .providers.tts import MAX_TEXT_CHARACTERS, TTSProvider
 from .store import (
     SPEAKER_NAME_DROPS,
     SQLiteStore,
@@ -66,11 +67,16 @@ from .tts_gateway import TTSGateway
 
 UDP_ADDRESS = web.AppKey("udp_address", tuple[str, int])
 TEXT_IDLE_TIMEOUT = 30.0
+AUDIO_QUEUE_CHUNKS = 16
 MAX_AUTH_CONNECTIONS = 64
 MAX_AUTH_PER_TOKEN = 16
 MAX_HEALTH_BYTES = MAX_CONTROL - 1
 STORE_READY_SECONDS = 10.0
 LOGGER = logging.getLogger(__name__)
+
+
+class TTSTextLimitError(ValueError):
+    pass
 
 
 def _health_json(value: object) -> str:
@@ -832,9 +838,16 @@ def create_app(
                         "negotiated", turn_id, capabilities=negotiation["capabilities"]
                     )
                 )
-            queue: asyncio.Queue[bytes | str | None] = asyncio.Queue(maxsize=16)
+            queue: asyncio.Queue[bytes | None] = asyncio.Queue(
+                maxsize=AUDIO_QUEUE_CHUNKS
+            )
+            tts_text: deque[str] = deque()
+            tts_text_characters = 0
+            tts_text_ready = asyncio.Event()
+            tts_text_ended = False
             lock = asyncio.Lock()
             input_stopped = asyncio.Event()
+            tts_enqueue_deadline = asyncio.timeout(None)
             tts_output_deadline = asyncio.timeout(None)
             loop = asyncio.get_running_loop()
 
@@ -878,12 +891,12 @@ def create_app(
                     await send(encode_control("heartbeat", turn_id))
 
             async def receive() -> None:
+                nonlocal tts_text_characters, tts_text_ended
                 expected_seq = 0
                 ended = False
                 tts = negotiation["mode"] == "tts"
                 while True:
                     if tts:
-                        # After end, only output progress has a deadline.
                         timeout = None if ended else TEXT_IDLE_TIMEOUT
                     else:
                         timeout = (
@@ -927,27 +940,53 @@ def create_app(
                                 raise ValueError("duplicate end")
                             ended = True
                             if tts:
+                                tts_text_ended = True
                                 tts_output_deadline.reschedule(
                                     loop.time() + TURN_TIMEOUT
                                 )
-                            await queue.put(None)
+                                tts_text_ready.set()
+                            else:
+                                await queue.put(None)
                             continue
-                        if control["type"] != "text" or negotiation["mode"] != "tts":
+                        if control["type"] != "text" or not tts:
                             raise ValueError("unexpected control")
-                        await queue.put(control["text"])
+                        part = control["text"]
+                        if not part:
+                            continue
+                        tts_text_characters += len(part)
+                        if tts_text_characters > MAX_TEXT_CHARACTERS:
+                            raise TTSTextLimitError
+                        # Read ahead so a full queue does not hide end or peer close.
+                        tts_text.append(part)
+                        if len(tts_text) == AUDIO_QUEUE_CHUNKS + 1:
+                            deadline = loop.time() + TEXT_IDLE_TIMEOUT
+                            tts_enqueue_deadline.reschedule(deadline)
+                        tts_text_ready.set()
                     else:
                         raise ValueError("audio stream closed")
 
             async def pcm_input() -> AsyncIterator[bytes]:
                 while (value := await queue.get()) is not None:
-                    if not isinstance(value, bytes):
-                        raise ValueError("PCM required")
                     yield value
 
             async def text_input() -> AsyncIterator[str]:
-                while (value := await queue.get()) is not None:
-                    if not isinstance(value, str):
-                        raise ValueError("text required")
+                while True:
+                    if not tts_text:
+                        if tts_text_ended:
+                            return
+                        tts_text_ready.clear()
+                        await tts_text_ready.wait()
+                        continue
+                    value = tts_text.popleft()
+                    if (
+                        tts_enqueue_deadline.when() is not None
+                        and not tts_enqueue_deadline.expired()
+                    ):
+                        tts_enqueue_deadline.reschedule(
+                            loop.time() + TEXT_IDLE_TIMEOUT
+                            if len(tts_text) > AUDIO_QUEUE_CHUNKS
+                            else None
+                        )
                     yield value
 
             async def produce() -> None:
@@ -1090,7 +1129,7 @@ def create_app(
             producer = asyncio.create_task(produce(), name="assist-live-audio-produce")
             pulse = asyncio.create_task(heartbeat(), name="assist-live-heartbeat")
             tasks.extend([reader, producer, pulse])
-            async with tts_output_deadline:
+            async with tts_enqueue_deadline, tts_output_deadline:
                 done, _ = await asyncio.wait(
                     {reader, producer, pulse}, return_when=asyncio.FIRST_COMPLETED
                 )
@@ -1100,6 +1139,8 @@ def create_app(
                     await producer
         except TimeoutError:
             await close(code=1008, message=b"audio timeout")
+        except TTSTextLimitError:
+            await close(code=1008, message=b"TTS text limit exceeded")
         except ValueError, KeyError, TypeError, ConnectionError:
             await close(code=1008, message=b"audio refused")
         finally:

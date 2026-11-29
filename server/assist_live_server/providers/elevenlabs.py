@@ -20,9 +20,8 @@ from assist_live_client.models import (
 from assist_live_client.protocol import MAX_PCM
 from yarl import URL
 
-from .tts import SentenceAssembler
+from .tts import MAX_TEXT_CHARACTERS, SentenceAssembler
 
-MAX_TEXT_CHARACTERS = 16384
 STREAM_MARGIN_SECONDS = 10.0
 CHARACTERS_PER_SECOND = 8.0
 MAX_ALIGNMENT_CHARACTERS = 4096

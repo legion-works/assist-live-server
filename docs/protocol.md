@@ -596,6 +596,7 @@ The server uses these close frames for control refusals:
 | Path | Code | `reason` |
 |---|---:|---|
 | `/v1/audio`, malformed input or refused turn | `1008` | `audio refused` |
+| `/v1/audio`, TTS text above the turn limit | `1008` | `TTS text limit exceeded` |
 | `/v1/audio`, send or receive deadline | `1008` | `audio timeout` |
 | `/v1/audio`, a stream holds the turn | `1008` | `audio turn active` |
 | `/v1/events`, refused subscription | `1008` | `subscription refused` |
@@ -892,19 +893,36 @@ These waits do not add audio samples. The heartbeat continues during input and r
 After input ends, the receiver drops late audio and control frames while STT finishes.
 The legacy backend path closes after 600 ms without input until it gets `end`.
 
-The TTS text path has a different limit of 30 seconds without text, before its first part and between parts.
-Heartbeats continue during text waits. The client's 600 ms server-message deadline does not change.
+Before the TTS `end` control, the server waits a maximum of 30 seconds for the first text frame or the next text frame.
 
-After the TTS `end` control, the server closes the stream with `audio timeout` if it sends no audio or `sentence_end` frame for 15 seconds.
-Each such frame restarts this deadline. Heartbeats do not restart it.
-The server also stops the stream if the peer closes the connection.
+The server starts a 30-second stall timer when the queue first holds more than 16 text frames.
+When the provider gets a frame, the timer restarts if the queue still holds more than 16 frames. At 16 or fewer frames, the timer stops.
+New text frames do not restart the timer. The server can receive `end` or a peer close while the queue is full.
+
+Each TTS turn has a limit of 16,384 Unicode code points of input text on its WebSocket stream.
+The server counts the text across all frames. Text that the provider gets from the queue stays in the total.
+An empty text frame does not use a queue slot. If the text goes above the limit, the server closes with `1008 TTS text limit exceeded`.
+
+At maximum fragmentation, the queue can hold 16,384 single-code-point strings.
+On CPython 3.14, the deque and strings use about 1.13 MiB in a synthetic measurement with non-BMP code points.
+This measurement does not include allocator overhead, network buffers, or provider memory.
+
+If the input deadline or the stall timer expires, the server closes with `1008 audio timeout`.
+Heartbeats continue during these waits. The client's 600 ms server-message deadline does not change.
+
+When the server receives the TTS `end` control, the input receive deadline stops. The stall timer continues while the queue has more than 16 frames.
+The server starts a 15-second output deadline at `end`, not when the queue becomes empty.
+Each audio or `sentence_end` frame that the server sends restarts the output deadline. Heartbeats do not restart it.
+If the output deadline expires, the server closes with `1008 audio timeout`.
+
+The server stops the stream if the peer closes the connection, without waiting for a queue slot or a deadline.
 
 Close cancels and awaits the heartbeat, input, output, and client sender tasks.
 
 | Path | Maximum message or record | Queue |
 |---|---|---|
 | Device UDP or WebSocket | 4,096 bytes | 128 events by default, at most 4,096 |
-| Audio WebSocket | 32,021 bytes | 16 input chunks |
+| Audio WebSocket | 32,021 bytes | 16 input chunks, plus TTS frames that wait for a slot |
 | JSON control or HTTP body | 16,384 bytes | Bounded read, no queue |
 | Subscription or export record | 16,384 bytes | One record at a time |
 
