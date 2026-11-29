@@ -9,9 +9,6 @@ import queue
 import re
 import signal
 import tempfile
-import threading
-from contextlib import suppress
-from os import write
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -36,7 +33,6 @@ LOGGER = logging.getLogger(__name__)
 # The credential check names at most this number of satellites.
 CHECK_OUTPUT_LIMIT = 20
 STT_END_LOG_QUEUE = 1024
-STT_END_LOG_JOIN_SECONDS = 1.0
 
 
 class DroppingQueueHandler(logging.handlers.QueueHandler):
@@ -49,25 +45,6 @@ class DroppingQueueHandler(logging.handlers.QueueHandler):
             self.queue.put_nowait(record)
         except queue.Full:
             self.dropped += 1
-
-
-def _write_stt_end_logs(
-    records: queue.Queue[logging.LogRecord | None], discard: threading.Event
-) -> None:
-    while not discard.is_set():
-        record = records.get()
-        if record is None:
-            return
-        data = memoryview(
-            (record.getMessage() + "\n").encode("utf-8", "backslashreplace")
-        )
-        # Do not hold a logging or stderr stream lock during interpreter exit.
-        with suppress(OSError):
-            while data:
-                written = write(2, data)
-                if not written:
-                    break
-                data = data[written:]
 
 
 class ModelDownloadLimitError(ValueError):
@@ -353,37 +330,21 @@ def main(argv: list[str] | None = None) -> int:
 
             # A slow stderr reader must not stall the event loop: records go to a
             # bounded queue that a thread drains, and a full queue drops the record.
-            records: queue.Queue[logging.LogRecord | None] = queue.Queue(
-                STT_END_LOG_QUEUE
-            )
+            records: queue.Queue[logging.LogRecord] = queue.Queue(STT_END_LOG_QUEUE)
             handler = DroppingQueueHandler(records)
-            discard = threading.Event()
-            listener = threading.Thread(
-                target=_write_stt_end_logs, args=(records, discard), daemon=True
-            )
+            listener = logging.handlers.QueueListener(records, logging.StreamHandler())
             old_level, old_propagate = STT_END_LOGGER.level, STT_END_LOGGER.propagate
+            STT_END_LOGGER.setLevel(logging.INFO)
+            STT_END_LOGGER.propagate = False
+            STT_END_LOGGER.addHandler(handler)
+            listener.start()
             try:
-                with suppress(RuntimeError):
-                    listener.start()
-                if listener.ident is not None:
-                    STT_END_LOGGER.setLevel(logging.INFO)
-                    STT_END_LOGGER.propagate = False
-                    STT_END_LOGGER.addHandler(handler)
                 asyncio.run(serve())
             finally:
                 STT_END_LOGGER.removeHandler(handler)
+                listener.stop()
                 STT_END_LOGGER.setLevel(old_level)
                 STT_END_LOGGER.propagate = old_propagate
-                if listener.ident is not None:
-                    try:
-                        records.put_nowait(None)
-                    except queue.Full:
-                        discard.set()
-                        # The listener can drain the queue before discard is set.
-                        with suppress(queue.Full):
-                            records.put_nowait(None)
-                    with suppress(RuntimeError):
-                        listener.join(STT_END_LOG_JOIN_SECONDS)
     except Exception as error:
         failure = (
             "FAIL health: server unavailable or health response invalid"
