@@ -73,10 +73,23 @@ MAX_AUTH_PER_TOKEN = 16
 MAX_HEALTH_BYTES = MAX_CONTROL - 1
 STORE_READY_SECONDS = 10.0
 LOGGER = logging.getLogger(__name__)
+STT_END_LOGGER = logging.getLogger(f"{__name__}.stt_end")
 
 
 class TTSTextLimitError(ValueError):
     pass
+
+
+class AudioWebSocket(web.WebSocketResponse):
+    close_requested_code: int | None = None
+
+    async def close(
+        self, *, code: int = 1000, message: bytes = b"", drain: bool = True
+    ) -> bool:
+        # aiohttp calls close directly when it answers a peer's close frame.
+        if self.close_requested_code is None and not self.closed:
+            self.close_requested_code = code
+        return await super().close(code=code, message=message, drain=drain)
 
 
 def _health_json(value: object) -> str:
@@ -238,6 +251,7 @@ def create_app(
     auth_connections: dict[bytes, int] = {}
     active_audio_turns: set[str] = set()
     audio_store_errors_total = 0
+    stt_input_stalls_total = 0
     counters_since_utc_ns = time.time_ns()
 
     @web.middleware
@@ -551,6 +565,7 @@ def create_app(
                     "device_worker_errors_total": timing.worker_errors,
                     "authenticated_connections": active_auth,
                     "audio_store_errors_total": audio_store_errors_total,
+                    "stt_input_stalls_total": stt_input_stalls_total,
                     "stt_final_replaced_total": (
                         audio_gateway.stt_final_replaced_total
                         if audio_gateway is not None
@@ -793,12 +808,18 @@ def create_app(
         if backend is None and audio_gateway is None and tts_gateway is None:
             raise web.HTTPServiceUnavailable(text="audio unavailable")
         # aiohttp refuses equality. The protocol maximum is inclusive.
-        ws = web.WebSocketResponse(
+        ws = AudioWebSocket(
             max_msg_size=MAX_AUDIO + 1, compress=False, timeout=WS_CLOSE_TIMEOUT
         )
         await ws.prepare(request)
         tasks: list[asyncio.Task[None]] = []
         claimed_turn: str | None = None
+        stt = False
+        input_end_cause = "none"
+        input_ended_ns: int | None = None
+        last_pcm_ns: int | None = None
+        pcm_bytes_received = 0
+        final_written = "no"
 
         async def close(*, code: int = 1000, message: bytes = b"") -> None:
             try:
@@ -832,6 +853,7 @@ def create_app(
                 return ws
             active_audio_turns.add(turn_id)
             claimed_turn = turn_id
+            stt = negotiation["mode"] == "stt"
             async with asyncio.timeout(MESSAGE_DEADLINE):
                 await ws.send_json(
                     encode_control(
@@ -852,11 +874,14 @@ def create_app(
             loop = asyncio.get_running_loop()
 
             async def record(stage: str, data: dict[str, object]) -> None:
-                nonlocal audio_store_errors_total
+                nonlocal audio_store_errors_total, input_ended_ns, input_end_cause
                 if stage == "end_decision":
                     input_stopped.set()
                     while not queue.empty():
                         queue.get_nowait()
+                    input_ended_ns = time.monotonic_ns()
+                    if data.get("reason") != "input_end":
+                        input_end_cause = "none"
                 stamp = data.get("t_utc_ns")
                 event = TimingEvent(
                     turn_id,
@@ -892,6 +917,8 @@ def create_app(
 
             async def receive() -> None:
                 nonlocal tts_text_characters, tts_text_ended
+                nonlocal input_end_cause, last_pcm_ns, pcm_bytes_received
+                nonlocal stt_input_stalls_total
                 expected_seq = 0
                 ended = False
                 tts = negotiation["mode"] == "tts"
@@ -915,6 +942,8 @@ def create_app(
                             raise
                         ended = True
                         if not input_stopped.is_set():
+                            input_end_cause = "stall"
+                            stt_input_stalls_total += 1
                             await queue.put(None)
                         continue
                     if (ended or input_stopped.is_set()) and message.type in {
@@ -932,6 +961,8 @@ def create_app(
                         if seq != expected_seq:
                             raise ValueError("audio sequence mismatch")
                         expected_seq += 1
+                        last_pcm_ns = time.monotonic_ns()
+                        pcm_bytes_received += len(pcm)
                         await queue.put(pcm)
                     elif message.type == WSMsgType.TEXT:
                         control = decode_control(message.data, turn_id)
@@ -946,6 +977,7 @@ def create_app(
                                 )
                                 tts_text_ready.set()
                             else:
+                                input_end_cause = "client_end"
                                 await queue.put(None)
                             continue
                         if control["type"] != "text" or not tts:
@@ -990,6 +1022,7 @@ def create_app(
                     yield value
 
             async def produce() -> None:
+                nonlocal final_written
                 if negotiation["mode"] == "stt":
                     if audio_gateway is not None:
                         replies = audio_gateway.stt(turn_id, pcm_input(), record=record)
@@ -1058,7 +1091,11 @@ def create_app(
                                     )
                                     terminal = True
                                 break
+                            if kind == "final":
+                                final_written = "unknown"
                             await send(reply)
+                            if kind == "final":
+                                final_written = "yes"
                             if kind in {"final", "error"}:
                                 terminal = True
                             if kind == "error":
@@ -1144,6 +1181,9 @@ def create_app(
         except ValueError, KeyError, TypeError, ConnectionError:
             await close(code=1008, message=b"audio refused")
         finally:
+            ended_ns = (
+                input_ended_ns if input_ended_ns is not None else time.monotonic_ns()
+            )
             try:
                 for task in tasks:
                     task.cancel()
@@ -1152,6 +1192,26 @@ def create_app(
             finally:
                 if claimed_turn is not None:
                     active_audio_turns.discard(claimed_turn)
+                    if stt and STT_END_LOGGER.isEnabledFor(logging.INFO):
+                        STT_END_LOGGER.info(
+                            "%s",
+                            json.dumps(
+                                {
+                                    "event": "stt_stream_end",
+                                    "turn_id": claimed_turn,
+                                    "input_end_cause": input_end_cause,
+                                    "last_pcm_age_ms": (
+                                        (ended_ns - last_pcm_ns) // 1_000_000
+                                        if last_pcm_ns is not None
+                                        else None
+                                    ),
+                                    "pcm_bytes_received": pcm_bytes_received,
+                                    "final_written": final_written,
+                                    "ws_close_code": ws.close_requested_code,
+                                },
+                                separators=(",", ":"),
+                            ),
+                        )
         return ws
 
     app.router.add_get("/health", health)

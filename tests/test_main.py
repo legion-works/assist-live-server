@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import runpy
 import select
@@ -55,6 +56,39 @@ def environment(tmp_path):
         "ASSIST_LIVE_PORT": "0",
         "DEEPGRAM_API_KEY": "synthetic-password-value",
     }
+
+
+def test_cli_writes_stt_diagnostics_to_stderr(monkeypatch, capsys):
+    from assist_live_server import __main__ as startup
+
+    line = '{"event":"stt_stream_end"}'
+
+    async def serve():
+        logging.getLogger("assist_live_server.app.stt_end").info(line)
+        logging.getLogger("assist_live_server.app").info("other INFO")
+
+    monkeypatch.setattr(startup, "serve", serve)
+    assert startup.main([]) == 0
+    assert capsys.readouterr().err == line + "\n"
+
+
+def test_stt_diagnostics_never_wait_for_a_full_log_queue():
+    import queue
+
+    from assist_live_server.__main__ import DroppingQueueHandler
+
+    records: queue.Queue[logging.LogRecord] = queue.Queue(1)
+    handler = DroppingQueueHandler(records)
+    logger = logging.getLogger("test.stt_end.full")
+    logger.propagate = False
+    logger.addHandler(handler)
+    try:
+        logger.warning("first")
+        logger.warning("second")
+    finally:
+        logger.removeHandler(handler)
+    assert records.qsize() == 1
+    assert handler.dropped == 1
 
 
 def test_startup_closes_store_when_app_creation_fails(tmp_path, monkeypatch, capsys):

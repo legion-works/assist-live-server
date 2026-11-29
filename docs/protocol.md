@@ -1216,6 +1216,10 @@ The counter `assist_live_stt_final_replaced_total` counts `final` replacements f
 Its initial value is 0. It has no `labels` and contains no transcript text or turn identifiers.
 Unchanged `final` results do not increase this counter.
 
+The counter `assist_live_stt_input_stalls_total` counts live STT read deadlines that cause the server to end input.
+It starts at 0 for each server instance and has no `labels`.
+An `end` control or a timeout after the end decision does not increase this counter.
+
 The histogram `assist_live_end_decision_wait_seconds` measures end-sample arrival to end decision in each mode.
 Its `end_rule` Prometheus `label` is `partial` or `checkpoint`.
 The counters `assist_live_checkpoint_deadline_failures_total` and `assist_live_checkpoint_wall_limit_failures_total` count checkpoint-mode failures.
@@ -1233,6 +1237,24 @@ They count each read that refuses a row, not unique rows. They start at 0 with e
 Each refusal logs only the row type and error class, without row data or error text.
 
 Without a store, record routes give a service-unavailable response.
+
+### STT stream end log
+
+The service writes one `stt_stream_end` INFO JSON line to standard error for each accepted STT stream.
+It writes the line during cleanup, also after a peer close or cancellation.
+The log does not change the timing events, and it does not contain audio, transcripts, satellite keys, or tokens.
+
+| Field | Meaning |
+|---|---|
+| `event` | `stt_stream_end`. |
+| `turn_id` | The accepted turn ID. |
+| `input_end_cause` | `client_end` for an `end` control, `stall` for a live read deadline that ends input, or `none` for other ends. |
+| `last_pcm_age_ms` | Milliseconds from the last accepted PCM frame to the server's end decision. If there is no decision, the interval ends at the start of cleanup. The value is `null` if the server accepted no PCM. |
+| `pcm_bytes_received` | Total accepted PCM bytes, without frame headers. |
+| `final_written` | `yes` if the `final` write completed. `no` if the server did not try it. `unknown` if it did not complete. `yes` does not prove client receipt. |
+| `ws_close_code` | The first close code the server requests, also for an automatic reply to a peer close. The value is `null` if there is no server close request. |
+
+The event store uses `reason: input_end` for a client end or a stall if the detector does not select a different cause.
 Without an audio path, audio gives a service-unavailable response. Store readiness controls `healthy`.
 
 Transcript storage is on only when server policy and `TurnOpen.record_transcripts` are the two `true` values.

@@ -3,7 +3,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import logging.handlers
 import os
+import queue
 import re
 import signal
 import tempfile
@@ -30,6 +32,19 @@ DOWNLOAD_MIN_BYTES_PER_SECOND = 256 * 1024
 LOGGER = logging.getLogger(__name__)
 # The credential check names at most this number of satellites.
 CHECK_OUTPUT_LIMIT = 20
+STT_END_LOG_QUEUE = 1024
+
+
+class DroppingQueueHandler(logging.handlers.QueueHandler):
+    """Queue a record without waiting; drop it when the queue is full."""
+
+    dropped = 0
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            self.dropped += 1
 
 
 class ModelDownloadLimitError(ValueError):
@@ -311,7 +326,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("PASS server: selected downloads checked")
         else:
-            asyncio.run(serve())
+            from .app import STT_END_LOGGER
+
+            # A slow stderr reader must not stall the event loop: records go to a
+            # bounded queue that a thread drains, and a full queue drops the record.
+            records: queue.Queue[logging.LogRecord] = queue.Queue(STT_END_LOG_QUEUE)
+            handler = DroppingQueueHandler(records)
+            listener = logging.handlers.QueueListener(records, logging.StreamHandler())
+            old_level, old_propagate = STT_END_LOGGER.level, STT_END_LOGGER.propagate
+            STT_END_LOGGER.setLevel(logging.INFO)
+            STT_END_LOGGER.propagate = False
+            STT_END_LOGGER.addHandler(handler)
+            listener.start()
+            try:
+                asyncio.run(serve())
+            finally:
+                STT_END_LOGGER.removeHandler(handler)
+                listener.stop()
+                STT_END_LOGGER.setLevel(old_level)
+                STT_END_LOGGER.propagate = old_propagate
     except Exception as error:
         failure = (
             "FAIL health: server unavailable or health response invalid"

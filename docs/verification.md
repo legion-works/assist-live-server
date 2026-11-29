@@ -5358,3 +5358,11 @@ Synthetic store tests distinguish reply playback from earlier playback and from 
 Review tests check late device timing, supersession during the five-second interval, pre-open announcement timing, and TTS timing after completion. The store, measurement, and protocol tests gave `350 passed`. Each of the four test mutations caused a failure.
 
 Wake timing tests check the next turn, a wake with a time before open, the five-second limit, and duplicate events. The store, measurement, and protocol tests gave `362 passed`. Each of the four test mutations caused a failure.
+
+## STT stream end log
+
+Nine socket cases compare the controls, event export, and turn status with the base version. The tests check the INFO log for an `end` control, a read deadline, a detector decision, a peer close, and cancellation. The CLI test checks the log on standard error. In a test copy, a stall with the `client_end` cause gave a test failure.
+
+### 2026-11-29 review follow-up (log writes off the event loop)
+
+The end-of-speech log line goes to a bounded queue (1,024 records) that a listener thread writes to standard error; a full queue drops the record instead of waiting, so a slow log reader cannot delay live turns. `test_stt_diagnostics_never_wait_for_a_full_log_queue` checks the drop; `test_cli_writes_stt_diagnostics_to_stderr` still checks the line on standard error. 65 tests in `tests/test_main.py` and `tests/contract/test_audio_deadlines.py` passed.
