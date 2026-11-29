@@ -1,18 +1,22 @@
 import asyncio
 import json
 import logging
+import threading
 from types import SimpleNamespace
+from uuid import uuid7
 
 import pytest
 from aiohttp import WSMsgType, web
 from aiohttp._websocket.writer import WebSocketWriter
 from assist_live_client.protocol import encode_audio, encode_control
-from assist_live_server import app
+from assist_live_server import app, audio_gateway
 from assist_live_server.audio_gateway import AudioGateway
 from assist_live_server.providers.parakeet import ParakeetSession
 from assist_live_server.store import SQLiteStore
+from assist_live_server.turn import detector as detector_module
 from assist_live_server.turn.detector import TurnDetector
 
+from tests.contract import test_streaming_stt
 from tests.contract.test_streaming_stt import connect, service
 from tests.stt_fakes import FirstBlockCommandDetector
 
@@ -158,6 +162,8 @@ def test_end_decision_switches_inflight_input_read_to_final_wait(tmp_path, monke
         ("checkpoint", "explicit", "input_end", "client_end", "yes", 12, 1000),
         ("checkpoint", "stall", "input_end", "stall", "yes", 600, 1000),
         ("partial", "detector", "early", "none", "yes", 0, 1000),
+        ("partial", "hard_pending_read", "hard", "none", "yes", 0, 1000),
+        ("partial", "stall_before_detector", "max_silence", "none", "yes", 600, 1000),
         ("partial", "disconnect", None, "none", "no", 25, 1000),
         ("partial", "peer_close", "input_end", "client_end", "unknown", 12, 1000),
         ("partial", "cancel_append", "input_end", "client_end", "no", 12, 1000),
@@ -177,8 +183,9 @@ def test_stt_end_log_preserves_wire_and_export(
     code,
 ):
     log_name = f"{app.__name__}.stt_end"
+    detector_race = path in {"hard_pending_read", "stall_before_detector"}
 
-    async def run():
+    async def run(directory, monkeypatch, log_enabled):
         receive = web.WebSocketResponse.receive
         send = web.WebSocketResponse.send_json
         append = SQLiteStore.append
@@ -189,9 +196,14 @@ def test_stt_end_log_preserves_wire_and_export(
         final_wait = asyncio.Event()
         final_started = asyncio.Event()
         decision_committed = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        pending_read = loop.create_future()
+        detector_ready = asyncio.Event()
+        release_detector = threading.Event()
+        asyncio.current_task().add_done_callback(lambda _: release_detector.set())
         received_frames = 0
         mono_ns = 0
-        stalled = path in {"stall", "write_timeout"}
+        stalled = path in {"stall", "write_timeout", "stall_before_detector"}
 
         async def audio_receive(ws, *, timeout=None):
             nonlocal handler, received_frames, mono_ns
@@ -200,6 +212,10 @@ def test_stt_end_log_preserves_wire_and_export(
                 handler.add_done_callback(lambda _: finished.set())
             if received_frames == 2 and timeout == app.MESSAGE_DEADLINE:
                 reading_again.set()
+                if detector_race:
+                    async with asyncio.timeout(None) as deadline:
+                        pending_read.set_result(deadline)
+                        return await receive(ws, timeout=None)
                 if stalled or path == "detector":
                     if path == "detector":
                         await endpoint_sent.wait()
@@ -207,6 +223,8 @@ def test_stt_end_log_preserves_wire_and_export(
                     raise TimeoutError
             if timeout == app.TURN_TIMEOUT:
                 final_wait.set()
+                if path == "stall_before_detector":
+                    release_detector.set()
             message = await receive(ws, timeout=timeout)
             if message.type == WSMsgType.BINARY:
                 received_frames += 1
@@ -220,7 +238,7 @@ def test_stt_end_log_preserves_wire_and_export(
         async def audio_send(ws, value):
             nonlocal mono_ns
             if value["type"] == "final":
-                if path == "detector":
+                if path == "detector" or detector_race:
                     await final_wait.wait()
                 mono_ns += 99_000_000
                 if path == "write_timeout":
@@ -241,10 +259,18 @@ def test_stt_end_log_preserves_wire_and_export(
         class Detector(TurnDetector):
             def __init__(self):
                 super().__init__(
-                    vad_probability=lambda _: 0, turn_probability=lambda _: 0
+                    vad_probability=lambda _: float(path == "hard_pending_read"),
+                    turn_probability=lambda _: 0,
                 )
 
             def push(self, pcm, partial):
+                if detector_race:
+                    if self.samples == 512:
+                        loop.call_soon_threadsafe(detector_ready.set)
+                        assert release_detector.wait(HANG_GUARD), (
+                            "DETECTOR_NOT_RELEASED"
+                        )
+                    return super().push(pcm, partial)
                 self.samples += len(pcm) // 2
                 return (
                     [{"reason": "early"}]
@@ -253,7 +279,14 @@ def test_stt_end_log_preserves_wire_and_export(
                 )
 
             def flush(self, partial):
-                return []
+                return super().flush(partial) if detector_race else []
+
+        if detector_race:
+            monkeypatch.setattr(audio_gateway, "STALL_INTERVAL", HANG_GUARD)
+            limit = (
+                "HARD_ENDPOINT_MS" if path == "hard_pending_read" else "COMMAND_WAIT_MS"
+            )
+            monkeypatch.setattr(detector_module, limit, 48)
 
         monkeypatch.setattr(app, "HEARTBEAT_INTERVAL", HANG_GUARD)
         monkeypatch.setattr(
@@ -269,10 +302,18 @@ def test_stt_end_log_preserves_wire_and_export(
             detector_factory=Detector,
             end_rule=end_rule,
         )
-        async with service(tmp_path, gateway=gateway) as (client, session, turn, _):
+        async with service(directory, gateway=gateway) as (client, session, turn, _):
             async with await connect(session, turn) as ws:
                 await ws.send_bytes(encode_audio(turn.turn_id, 0, bytes(1024)))
                 await ws.send_bytes(encode_audio(turn.turn_id, 1, bytes(512)))
+                if detector_race:
+                    deadline = await pending_read
+                    await detector_ready.wait()
+                    if path == "hard_pending_read":
+                        release_detector.set()
+                        await endpoint_sent.wait()
+                    mono_ns += 600_000_000
+                    deadline.reschedule(loop.time())
                 if path in {"explicit", "peer_close", "cancel_append"}:
                     await ws.send_json(encode_control("end", turn.turn_id))
                 if path == "disconnect":
@@ -361,7 +402,7 @@ def test_stt_end_log_preserves_wire_and_export(
                 and record.levelno == logging.INFO
                 and record.getMessage().startswith('{"event":"stt_stream_end",')
             ]
-            assert records == [
+            expected_records = [
                 {
                     "event": "stt_stream_end",
                     "turn_id": turn.turn_id,
@@ -372,6 +413,12 @@ def test_stt_end_log_preserves_wire_and_export(
                     "ws_close_code": code,
                 }
             ]
+            if log_enabled:
+                assert len(records) == 1, "EXPECTED_ONE_STT_END_LOG"
+                assert records[0]["input_end_cause"] == cause, "STT_END_CAUSE_MISMATCH"
+                assert records == expected_records
+            else:
+                assert not records
 
             async with session.get(
                 "http://service.invalid/metrics",
@@ -379,7 +426,27 @@ def test_stt_end_log_preserves_wire_and_export(
             ) as response:
                 assert response.status == 200
                 metrics = (await response.text()).splitlines()
-            assert f"assist_live_stt_input_stalls_total {int(stalled)}" in metrics
+            assert f"assist_live_stt_input_stalls_total {int(stalled)}" in metrics, (
+                "STT_INPUT_STALL_COUNT_MISMATCH"
+            )
+            return replies, ws.close_code, rows, stored["status"]
 
-    with caplog.at_level(logging.INFO, logger=log_name):
-        asyncio.run(asyncio.wait_for(run(), HANG_GUARD))
+    def observe(directory, level):
+        caplog.clear()
+        with monkeypatch.context() as scoped, caplog.at_level(level, logger=log_name):
+            return asyncio.run(
+                asyncio.wait_for(
+                    run(directory, scoped, level == logging.INFO), HANG_GUARD
+                )
+            )
+
+    if detector_race:
+        turn_id = uuid7()
+        monkeypatch.setattr(test_streaming_stt, "uuid7", lambda: turn_id)
+        off, on = tmp_path / "off", tmp_path / "on"
+        off.mkdir()
+        on.mkdir()
+        unlogged = observe(off, logging.WARNING)
+        assert observe(on, logging.INFO) == unlogged, "STT_END_LOG_CHANGED_TURN"
+    else:
+        observe(tmp_path, logging.INFO)
