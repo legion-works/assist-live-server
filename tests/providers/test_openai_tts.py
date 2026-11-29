@@ -290,13 +290,34 @@ def test_checked_hostname_connection_is_pinned_and_keeps_host(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "names", [[], ["voice-a", "voice-a"], ["voice-a", None], ["voice-a"] * 257]
+    "names", [["voice-a", "voice-a"], ["voice-a", None], ["voice-a"] * 257]
 )
-def test_invalid_catalog_never_reaches_health(monkeypatch, names):
+def test_invalid_initial_catalog_keeps_configured_voices(monkeypatch, names):
     async def run():
+        monkeypatch.setenv("OPENAI_TTS_VOICES", "voice-a,voice-b")
         async with speech_server(voices=names) as (url, _, _):
-            with pytest.raises(ValueError, match="voice list"):
-                await configured(monkeypatch, url)
+            factory = await configured(monkeypatch, url)
+            assert [voice.id for voice in factory.tts_voices] == ["voice-a", "voice-b"]
+            assert factory.tts_default_voice == "voice-a"
+
+    asyncio.run(run())
+
+
+def test_too_deep_initial_catalog_keeps_configured_voices(monkeypatch):
+    from assist_live_server.providers import openai_tts
+
+    class TooDeep:
+        @staticmethod
+        def loads(_value):
+            raise RecursionError("maximum recursion depth exceeded")
+
+    async def run():
+        monkeypatch.setenv("OPENAI_TTS_VOICES", "voice-a,voice-b")
+        monkeypatch.setattr(openai_tts, "json", TooDeep)
+        async with speech_server() as (url, _, _):
+            factory = await configured(monkeypatch, url)
+            assert [voice.id for voice in factory.tts_voices] == ["voice-a", "voice-b"]
+            assert factory.tts_default_voice == "voice-a"
 
     asyncio.run(run())
 
@@ -691,9 +712,8 @@ def test_voice_catalog_cannot_publish_key_canary(monkeypatch, tmp_path, caplog):
 
     async def run():
         async with speech_server(voices=["voice-a", key]) as (url, _, _):
-            with pytest.raises(ValueError) as error:
-                await configured(monkeypatch, url)
-            assert key not in "".join(traceback.format_exception(error.value))
+            factory = await configured(monkeypatch, url)
+            assert [v.id for v in factory.tts_voices] == ["voice-a"]
             assert key not in caplog.text
 
     asyncio.run(run())
@@ -1178,11 +1198,8 @@ def test_tts_finishes_after_input_deadline(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
-def test_default_voice_must_be_in_configured_and_discovered_lists(monkeypatch):
+def test_default_voice_must_be_in_configured_allowlist(monkeypatch):
     async def run():
-        async with speech_server(voices=["voice-b"]) as (url, _, _):
-            with pytest.raises(ValueError, match="default voice"):
-                await configured(monkeypatch, url)
         monkeypatch.setenv("OPENAI_TTS_VOICES", "voice-b")
         async with speech_server() as (url, _, _):
             with pytest.raises(ValueError, match="default voice"):

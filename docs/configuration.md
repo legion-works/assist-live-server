@@ -89,11 +89,20 @@ With `local_only=True`, each resolved address must be local.
 Each connection uses the first checked address through a new pinned connector, without redirects or environment proxies.
 The registry uses `cloud` as the conservative class before address resolution. Configured health reports the resolved class.
 
-The voice list refresh interval is 60 s. A cached health request sends no HTTP request to the TTS server.
+The provider starts a refresh on a health or TTS request, at least 60 s after the last refresh starts.
 An expired health refresh has a 100 ms limit. The initial fetch has a 2 s limit.
+HA polls health at approximately 30 s intervals. A voice can be available again for approximately 90 s before HA shows it.
 
 After an unsatisfactory refresh, the provider keeps the last-known voice list.
-Before a satisfactory fetch, the provider list contains the configured permitted voices, or only the default voice.
+If the initial fetch gives no usable list, the server starts with the configured permitted voices or only the default voice.
+A correct initial list can be empty. The server logs one warning with the configured voice IDs missing from that list.
+
+The server does not list voices missing from the latest list. It refuses a request if it knows before connection setup that the voice is missing.
+HA uses the configured fallback, such as Piper, until a refresh shows the voice again.
+If the list does not contain the configured default, the server does not select a different default.
+
+If a refresh removes the voice during TCP or TLS connection setup, Chatterbox can get one more request.
+In that case Chatterbox can use its own default voice for that sentence.
 
 HA sees only the voices that fit in the [health response](protocol.md#tts-voices), which shares its byte limit with satellite status entries.
 A caller can request a voice from the provider list by ID if health does not list it.

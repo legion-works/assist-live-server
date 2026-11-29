@@ -58,7 +58,7 @@ class OpenAITTSProvider:
         self._url = speaker_url(base_url)
         self._local_only = local_only
         self._resolver = resolver
-        self.default_voice = os.environ.get("OPENAI_TTS_DEFAULT_VOICE", "")
+        self._configured_default_voice = os.environ.get("OPENAI_TTS_DEFAULT_VOICE", "")
         self.language = os.environ.get("OPENAI_TTS_LANGUAGE", "en")
         self.voices: tuple[TTSVoice, ...] = ()
         self._next_refresh = 0.0
@@ -87,13 +87,17 @@ class OpenAITTSProvider:
                 if v.strip()
             )
             invalid = sum(
-                not self._valid_voice(v) for v in (self.default_voice, *self._allowlist)
+                not self._valid_voice(v)
+                for v in (self._configured_default_voice, *self._allowlist)
             )
             if invalid:
                 self.invalid_voice_names_total += invalid
                 LOGGER.warning("openai_tts_invalid_voice_names count=%d", invalid)
                 raise ValueError
-            if self._allowlist and self.default_voice not in self._allowlist:
+            if (
+                self._allowlist
+                and self._configured_default_voice not in self._allowlist
+            ):
                 raise ValueError("invalid openai_tts default voice")
             if any(not self._valid_voice(v) for v in self._allowlist):
                 raise ValueError
@@ -106,10 +110,19 @@ class OpenAITTSProvider:
             ) from None
         self.voices = tuple(
             TTSVoice(v, v, self.language)
-            for v in dict.fromkeys(self._allowlist or (self.default_voice,))
+            for v in dict.fromkeys(self._allowlist or (self._configured_default_voice,))
         )
         if self._api_key and self._url.scheme == "http":
             LOGGER.warning("openai_tts bearer key uses cleartext HTTP")
+
+    @property
+    def default_voice(self) -> str | None:
+        voice = self._configured_default_voice
+        return voice if any(v.id == voice for v in self.voices) else None
+
+    def _require_available_voice(self, voice: str) -> None:
+        if not any(v.id == voice for v in self.voices):
+            raise UnknownOpenAITTSVoice("unknown TTS voice")
 
     def _valid_voice(self, value: object) -> bool:
         return (
@@ -129,6 +142,9 @@ class OpenAITTSProvider:
                     )
                 except ValueError:
                     raise OpenAITTSError("openai_tts_destination_refused") from None
+                # A catalog refresh can remove the voice during address resolution.
+                if payload is not None:
+                    self._require_available_voice(payload["voice"])
                 connector = aiohttp.TCPConnector(
                     resolver=PinnedResolver(self._url.host or "", (addresses[0],)),
                     use_dns_cache=False,
@@ -181,7 +197,7 @@ class OpenAITTSProvider:
             async with asyncio.timeout(2.0 if initial else METADATA_TIMEOUT):
                 value = json.loads(await self._request("v1/audio/voices"))
             names = value["voices"]
-            if not isinstance(names, list) or not 0 < len(names) <= 256:
+            if not isinstance(names, list) or len(names) > 256:
                 raise ValueError
             invalid = sum(not self._valid_voice(v) for v in names)
             if invalid:
@@ -191,16 +207,24 @@ class OpenAITTSProvider:
             if len(set(names)) != len(names):
                 raise ValueError
             selected = [v for v in names if not self._allowlist or v in self._allowlist]
-            if self.default_voice not in selected:
-                raise ValueError("invalid openai_tts default voice")
-            self.voices = tuple(TTSVoice(v, v, self.language) for v in selected)
-        except TimeoutError, OpenAITTSError:
-            return
-        except ValueError, TypeError, KeyError:
             if initial:
-                raise ValueError(
-                    "invalid openai_tts voice list or default voice"
-                ) from None
+                configured = self._allowlist or (self._configured_default_voice,)
+                missing = sorted(set(configured).difference(selected))
+                if missing:
+                    LOGGER.warning(
+                        "openai_tts_startup_voices_missing ids=%s", ",".join(missing)
+                    )
+            self.voices = tuple(TTSVoice(v, v, self.language) for v in selected)
+        except (
+            TimeoutError,
+            OpenAITTSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RecursionError,
+        ):
+            # A too-deep JSON body raises RecursionError; it is a failed refresh too.
+            return
         finally:
             self._refresh_done.set()
 
@@ -256,8 +280,8 @@ class OpenAITTSProvider:
     ) -> AsyncGenerator[TTSItem]:
         await self.refresh_voices()
         await self._refresh_done.wait()
-        if voice not in {v.id for v in self.voices}:
-            raise UnknownOpenAITTSVoice("unknown TTS voice")
+        voice = voice or self._configured_default_voice
+        self._require_available_voice(voice)
         # The provider sends the reply format before the first synthesis request.
         # A caller can then start playback before it gets the first sentence audio.
         yield TTSFormat("pcm_s16le", 22050, 1, 2)

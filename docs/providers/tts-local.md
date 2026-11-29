@@ -127,13 +127,26 @@ PCM chunks have a maximum of 32000 bytes, without a WAV header.
 Each completed sentence has its initial request-text position for fallback continuation.
 
 The voice route is `GET /v1/audio/voices`, with JSON `{"voices": ["voice-a", "voice-b"]}`.
-The configured list of permitted voices filters this list. The default voice must be in the selected list.
-The list refreshes a maximum of one time in 60 s, on a health request or a TTS request.
+The configured list of permitted voices filters this list.
+The provider starts a refresh on a health or TTS request, at least 60 s after the last refresh starts.
+HA polls health at approximately 30 s intervals. A voice can be available again for approximately 90 s before HA shows it.
 
 An unsatisfactory refresh keeps the last-known list. Before the first satisfactory fetch, configured voices stay available.
+A fetch with a correct `200` response replaces the list, also at startup. The new list can be empty.
+At startup, the server logs one warning with the configured voice IDs missing from a correct list.
+
 The health response reserves space for the default voice and lists only the voices that fit in its byte limit.
 A caller can request a provider voice by ID if the health response does not list it.
 The health response has no list-freshness field.
+
+After address resolution, the provider checks the voice list before it opens the connection. It refuses the request if the voice is missing.
+If a refresh removes the voice during TCP or TLS connection setup, Chatterbox can get one more request.
+Chatterbox can use its default voice for that sentence.
+
+Chatterbox can list file names that do not agree with `[A-Za-z0-9_-]{1,64}`.
+It refuses requests for such a voice with HTTP `400`.
+If the provider name rule and the allowlist accept such a name, the voice stays in the list.
+For each request with that voice, HA uses the fallback for the failed sentence and for the remaining text of the turn.
 
 An optional bearer key comes only from its configured file.
 An empty file is a named configuration error, not a request without a key.

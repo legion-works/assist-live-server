@@ -65,8 +65,9 @@ def test_voice_name_accepts_exactly_128_ascii_characters(monkeypatch):
             assert [voice.id for voice in provider.voices] == [name]
 
         async with speech_server(voices=[name, name + "b"]) as (url, _, _):
-            with pytest.raises(ValueError, match="voice list"):
-                await OpenAITTSProvider.load("", base_url=url)
+            provider = await OpenAITTSProvider.load("", base_url=url)
+            assert [voice.id for voice in provider.voices] == [name]
+            assert provider.invalid_voice_names_total == 1
             monkeypatch.setenv("OPENAI_TTS_DEFAULT_VOICE", name + "b")
             with pytest.raises(ValueError, match="voice configuration"):
                 await OpenAITTSProvider.load("", base_url=url)
@@ -83,8 +84,8 @@ def test_voice_catalog_accepts_exactly_256_names(monkeypatch):
             assert [voice.id for voice in provider.voices] == names
 
         async with speech_server(voices=[*names, "voice-extra"]) as (url, _, _):
-            with pytest.raises(ValueError, match="voice list"):
-                await configured(monkeypatch, url)
+            factory = await configured(monkeypatch, url)
+            assert [voice.id for voice in factory.tts_voices] == ["voice-a"]
 
     asyncio.run(run())
 

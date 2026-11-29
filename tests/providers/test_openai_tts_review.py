@@ -36,8 +36,8 @@ def test_unsafe_voice_names_are_counted_without_logging_names(
     async def run():
         unsafe = "voice" + character + "unsafe"
         async with speech_server(voices=["voice-a", unsafe]) as (url, _, _):
-            with pytest.raises(ValueError, match="voice list"):
-                await configured(monkeypatch, url)
+            factory = await configured(monkeypatch, url)
+            assert [v.id for v in factory.tts_voices] == ["voice-a"]
             assert unsafe not in caplog.text
             assert unsafe.encode("unicode_escape").decode() not in caplog.text
             assert "openai_tts_invalid_voice_names count=1" in caplog.text

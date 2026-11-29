@@ -5340,3 +5340,13 @@ The stall timer lets a provider continue to get text for more than one input int
 ## Device clock and missing sequences
 
 The selected tests gave `126 passed`. After a restart, the metrics test shows the same count of missing sequences. A refused event does not change the clock window. The next accepted boot starts a new window. In a test copy, keeping the previous window after a boot change gave one failure.
+
+## Chatterbox voice list and TTS errors
+
+The OpenAI-compatible TTS checks gave `137 passed`. The server starts if the initial list contains some configured voices or none. It logs the configured voices that are missing. The next correct list can make those voices available again. If the server cannot connect at startup, it keeps the configured voices.
+
+A `201` response or an incorrect list does not replace the current list. A TTS error does not add a sentence position. The response error text does not go to logs, health, metrics, or turn records.
+
+### 2026-11-29 review follow-up
+
+A voice list whose JSON nesting exceeds the decoder limit raises `RecursionError`. The provider now counts that as a failed refresh and keeps the configured voices, also at startup. `test_too_deep_initial_catalog_keeps_configured_voices` failed before the change and passes after it.
