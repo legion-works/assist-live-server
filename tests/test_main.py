@@ -92,6 +92,29 @@ def test_stt_diagnostics_never_wait_for_a_full_log_queue():
     assert handler.dropped == 1
 
 
+def test_stt_log_writer_retries_short_write(monkeypatch):
+    import queue
+
+    from assist_live_server import __main__ as startup
+
+    output = bytearray()
+
+    def short_write(fd, data):
+        assert fd == 2
+        count = max(1, len(data) // 2)
+        output.extend(data[:count])
+        return count
+
+    records = queue.Queue()
+    records.put(
+        logging.LogRecord("test.stt_end", logging.INFO, "", 0, "end: %s", ("é",), None)
+    )
+    records.put(None)
+    monkeypatch.setattr(startup, "write", short_write)
+    startup._write_stt_end_logs(records, threading.Event())
+    assert output == "end: é\n".encode()
+
+
 @pytest.mark.parametrize("full", [True, False], ids=["full-queue", "room-in-queue"])
 def test_shutdown_with_blocked_stt_log_write(monkeypatch, capsys, full):
     from assist_live_server import __main__ as startup

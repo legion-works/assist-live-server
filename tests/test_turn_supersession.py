@@ -36,7 +36,7 @@ class Scenario:
         await self.store.open_turn(turn)
         return turn
 
-    async def event(self, turn, stage, source, at=None, **data):
+    async def event(self, turn, stage, source, at=None, *, seq=None, **data):
         await self.store.append(
             TimingEvent(
                 turn.turn_id if turn else None,
@@ -46,6 +46,7 @@ class Scenario:
                 self.now if at is None else at,
                 "proxy",
                 0,
+                seq=seq,
                 data=data,
             )
         )
@@ -115,10 +116,17 @@ def test_only_post_reply_pair_closes_voice_turn_even_when_reordered(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "boundary", ["stt_final_received", "satellite_state", "tts_first_text"]
+    "boundary,source",
+    [
+        ("stt_final_received", "integration"),
+        ("satellite_state", "ha_state"),
+        ("tts_first_text", "integration"),
+        ("tts_first_byte", "server"),
+    ],
+    ids=["stt_final_received", "satellite_state", "tts_first_text", "tts_first_byte"],
 )
 def test_reply_boundary_uses_event_time_even_if_boundary_arrives_after_pair(
-    tmp_path, boundary
+    tmp_path, boundary, source
 ):
     async def run():
         case = Scenario(tmp_path / "turns.db")
@@ -127,7 +135,6 @@ def test_reply_boundary_uses_event_time_even_if_boundary_arrives_after_pair(
             case.now += 2 * SECOND
             await case.playback()
             assert await case.closed(turn) is None
-            source = "ha_state" if boundary == "satellite_state" else "integration"
             if boundary == "satellite_state":
                 await case.event(
                     turn, boundary, source, BASE + SECOND, state="processing"
@@ -141,6 +148,56 @@ def test_reply_boundary_uses_event_time_even_if_boundary_arrives_after_pair(
                 **({"state": "responding"} if boundary == "satellite_state" else {}),
             )
             assert await case.closed(turn) == case.now
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+def test_server_stt_final_does_not_unlock_playback(tmp_path):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            turn = await case.open()
+            await case.event(turn, "stt_final", "server")
+            case.now += SECOND
+            await case.playback()
+            case.now += SECOND
+            await case.event(turn, "stt_final_received", "integration")
+            assert [e["stage"] for e in (await case.record(turn))["events"]] == [
+                "stt_final",
+                "stt_final_received",
+            ]
+
+            case.now += SECOND
+            await case.playback()
+            assert await case.closed(turn) == case.now
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("buffered", [True, False], ids=["buffered", "live"])
+def test_equal_playback_timestamps_attach_both_stages(tmp_path, buffered):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            turn = await case.open()
+            case.now += SECOND
+            if buffered:
+                await case.event(None, "playback_end", "device")
+                await case.event(None, "playback_start", "device")
+            await case.event(turn, "stt_final_received", "integration", BASE)
+            if not buffered:
+                await case.event(None, "playback_start", "device")
+                await case.event(None, "playback_end", "device")
+            assert await case.closed(turn) == case.now
+            assert [
+                (e["stage"], e["t_utc_ns"])
+                for e in (await case.record(turn))["events"]
+                if e["source"] == "device"
+            ] == [("playback_start", case.now), ("playback_end", case.now)]
         finally:
             case.store.close()
 
@@ -502,12 +559,16 @@ def test_successor_pre_roll_wins_even_if_predecessor_lacks_wake_and_mic(tmp_path
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("ingress", ["pending", "unkeyed", "explicit", "playback"])
+@pytest.mark.parametrize(
+    "ingress", ["pending", "unkeyed", "explicit", "playback", "mic"]
+)
 def test_duplicate_device_stage_is_unmatched(tmp_path, ingress):
     async def run():
         case = Scenario(tmp_path / "turns.db")
         try:
-            stage = "playback_start" if ingress == "playback" else "wake_detected"
+            stage = {"playback": "playback_start", "mic": "mic_open"}.get(
+                ingress, "wake_detected"
+            )
             turn = None if ingress == "pending" else await case.open()
             if ingress == "playback":
                 await case.event(turn, "stt_final_received", "integration")
@@ -519,6 +580,7 @@ def test_duplicate_device_stage_is_unmatched(tmp_path, ingress):
                     stage,
                     "device",
                     first - 1 if ingress == "playback" and index == 1 else case.now,
+                    seq=index,
                 )
                 case.now += 1
             if turn is None:
@@ -538,6 +600,75 @@ def test_duplicate_device_stage_is_unmatched(tmp_path, ingress):
             assert [(e["turn_id"], e["data"]["original_stage"]) for e in unmatched] == [
                 (None, stage)
             ]
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+def test_pending_wake_at_pre_open_reorder_boundary_attaches(tmp_path):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            await case.event(None, "wake_detected", "device", BASE - 4 * SECOND)
+            case.now += SECOND
+            turn = await case.open()
+            assert [
+                (e["stage"], e["t_utc_ns"]) for e in (await case.record(turn))["events"]
+            ] == [("wake_detected", BASE - 4 * SECOND)]
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+def test_open_exactly_one_reorder_window_after_arrival_is_not_current(tmp_path):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            case.now += 5 * SECOND
+            turn = await case.open()
+            event = TimingEvent(
+                None, turn.satellite, "device", "barge_in", BASE, "proxy", 0
+            )
+            await case.store.append_device(event, arrival_ns=BASE)
+            assert (await case.record(turn))["events"] == []
+            events = [
+                row["event"] async for row in case.store.export(turn.satellite, 0)
+            ]
+            assert [
+                (e["turn_id"], e["stage"], e["data"].get("original_stage"))
+                for e in events
+            ] == [(None, "unmatched", "barge_in")]
+        finally:
+            case.store.close()
+
+    asyncio.run(run())
+
+
+def test_mic_on_successor_reorder_boundary_does_not_attach_during_old_playback(
+    tmp_path,
+):
+    async def run():
+        case = Scenario(tmp_path / "turns.db")
+        try:
+            first = await case.open()
+            await case.event(first, "stt_final_received", "integration")
+            case.now += 3 * SECOND
+            await case.event(None, "playback_start", "device", BASE + SECOND)
+            await case.event(None, "playback_end", "device")
+            assert await case.closed(first) == case.now
+
+            case.now += 4 * SECOND
+            successor = await case.open()
+            await case.event(None, "mic_open", "device", BASE + 2 * SECOND)
+            assert all(
+                e["stage"] != "mic_open" for e in (await case.record(first))["events"]
+            )
+            assert [
+                (e["stage"], e["t_utc_ns"])
+                for e in (await case.record(successor))["events"]
+            ] == [("mic_open", BASE + 2 * SECOND)]
         finally:
             case.store.close()
 

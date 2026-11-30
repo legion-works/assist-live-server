@@ -293,6 +293,71 @@ async def health_service(tmp_path, app):
         await runner.cleanup()
 
 
+def test_health_reserves_one_byte_below_control_limit(tmp_path, store, replay_store):
+    import json
+    from dataclasses import asdict, replace
+
+    from assist_live_client import TTSVoice
+    from assist_live_client.protocol import MAX_CONTROL
+    from assist_live_server.app import create_app
+    from assist_live_server.auth import Registry
+    from assist_live_server.tts_gateway import TTSGateway
+
+    def no_synthesis(_voice):
+        pytest.fail("health must not start synthesis")
+
+    async def run():
+        registry = Registry(replay_store=replay_store)
+        registry.bind("satellite-a", "satellite-a", b"synthetic-device-key")
+        registry.add_token("test-token", ["satellite-a"])
+        first = TTSVoice("default", "Default", "en-US")
+        gateway = TTSGateway(no_synthesis, voices=(first,), default_voice=first.id)
+        app = create_app(registry, store, tts_gateway=gateway)
+        async with health_service(tmp_path, app) as (_, session):
+
+            async def health_bytes():
+                async with session.get(
+                    "http://service.invalid/health",
+                    headers={"Authorization": "Bearer test-token"},
+                ) as response:
+                    assert response.status == 200
+                    return await response.read()
+
+            def size_with_comma(voice):
+                return (
+                    len(json.dumps(asdict(voice), separators=(",", ":")).encode()) + 1
+                )
+
+            base = await health_bytes()
+            last = TTSVoice("last", "A", "en-US")
+            padding = TTSVoice("voice-000", "A" * 96, "en-US")
+            count, extra = divmod(
+                MAX_CONTROL - 1 - len(base) - size_with_comma(last),
+                size_with_comma(padding),
+            )
+            catalog = [
+                first,
+                *(replace(padding, id=f"voice-{i:03}") for i in range(count)),
+            ]
+            rows = [asdict(voice) for voice in catalog]
+            below_limit = replace(last, name="A" * (1 + extra))
+            at_limit = replace(last, name=below_limit.name + "A")
+            gateway.voices = (*catalog, below_limit)
+            raw = await health_bytes()
+            assert len(raw) == MAX_CONTROL - 1
+            assert json.loads(raw)["capabilities"]["tts_voices"] == [
+                *rows,
+                asdict(below_limit),
+            ]
+
+            gateway.voices = (*catalog, at_limit)
+            raw = await health_bytes()
+            assert len(raw) < MAX_CONTROL
+            assert json.loads(raw)["capabilities"]["tts_voices"] == rows
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("local_only", [True, False])
 @pytest.mark.parametrize(
     "provider,want", [("parakeet", "local"), ("deepgram", "cloud")]

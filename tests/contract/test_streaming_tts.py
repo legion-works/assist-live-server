@@ -1,8 +1,163 @@
 import asyncio
+from contextlib import asynccontextmanager
 
 import pytest
 
 from tests.loop_clock import LoopClock
+
+
+@asynccontextmanager
+async def tts_socket(store, turn_id, provider):
+    from aiohttp import ClientSession
+    from aiohttp.test_utils import TestServer
+    from assist_live_client import AssistLiveClient, TurnOpen
+    from assist_live_client.protocol import encode_control
+    from assist_live_server.app import create_app
+    from assist_live_server.auth import Registry
+
+    registry = Registry()
+    registry.bind("satellite-a", "satellite-a", b"synthetic-device-key")
+    registry.add_token("test-token", ["satellite-a"])
+    async with (
+        TestServer(create_app(registry, store, tts_provider=provider)) as server,
+        ClientSession() as session,
+        AssistLiveClient(
+            str(server.make_url("/")), "test-token", session=session
+        ) as client,
+    ):
+        await client.open_turn(TurnOpen(turn_id, "satellite-a", "tts_only", None, None))
+        async with session.ws_connect(
+            server.make_url("/v1/audio"), headers={"Authorization": "Bearer test-token"}
+        ) as ws:
+            await ws.send_json(
+                encode_control("negotiate", turn_id, mode="tts", capabilities=["tts"])
+            )
+            assert (await ws.receive_json())["type"] == "negotiated"
+            yield ws
+
+
+async def tts_terminal(ws):
+    from aiohttp import WSMsgType
+
+    while True:
+        message = await ws.receive()
+        if message.type == WSMsgType.TEXT:
+            control = message.json()
+            if control["type"] in {"end", "error"}:
+                return message.type, control["type"], control.get("code")
+        elif message.type != WSMsgType.BINARY:
+            return message.type, message.data, message.extra
+
+
+@pytest.mark.parametrize("characters", [16_384, 16_385])
+def test_tts_character_limit_returns_explicit_terminal_frame(
+    store, turn_id, characters
+):
+    from aiohttp import WSMsgType
+    from assist_live_client import TTSAudio, TTSFormat, TTSSentenceEnd
+    from assist_live_client.protocol import encode_control
+
+    sentence = "é" * 2_046 + ". "
+    parts = [sentence] * 8 + (["x"] if characters == 16_385 else [])
+    received = []
+
+    class Provider:
+        async def stream(self, text, voice):
+            yield TTSFormat("pcm_s16le", 16000, 1, 2)
+            received.extend([part async for part in text])
+            yield TTSAudio(b"\x01\0")
+            yield TTSSentenceEnd(0)
+
+    async def run():
+        async with tts_socket(store, turn_id, Provider()) as ws:
+            for part in parts:
+                await ws.send_json(encode_control("text", turn_id, text=part))
+            await ws.send_json(encode_control("end", turn_id))
+            terminal = await tts_terminal(ws)
+            if characters == 16_384:
+                assert terminal == (WSMsgType.TEXT, "end", None)
+                assert received == parts
+            else:
+                assert terminal == (WSMsgType.CLOSE, 1008, "TTS text limit exceeded")
+
+    asyncio.run(asyncio.wait_for(run(), 10))
+
+
+@pytest.mark.parametrize("drain_one", [False, True], ids=["17-queued", "drained-to-16"])
+def test_tts_enqueue_deadline_at_queue_boundary(store, turn_id, monkeypatch, drain_one):
+    from aiohttp import WSMsgType
+    from assist_live_client import TTSAudio, TTSFormat, TTSSentenceEnd
+    from assist_live_client.protocol import encode_control
+    from assist_live_server import app
+
+    monkeypatch.setattr(app, "TEXT_IDLE_TIMEOUT", 4.0)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        clock = LoopClock(monkeypatch)
+        elapsed = 0.0
+        monkeypatch.setattr(loop, "time", lambda: clock.time() + elapsed)
+        full, empty_seen, take_one, drained, resume = (
+            asyncio.Event() for _ in range(5)
+        )
+        parts = [f"Part {index}. " for index in range(17)]
+        consumed = []
+        receive = app.AudioWebSocket.receive
+
+        async def observe_receive(ws, *args, **kwargs):
+            message = await receive(ws, *args, **kwargs)
+            if message.type == WSMsgType.TEXT:
+                text = message.json().get("text")
+                if text == parts[-1]:
+                    full.set()
+                elif text == "":
+                    empty_seen.set()
+            return message
+
+        monkeypatch.setattr(app.AudioWebSocket, "receive", observe_receive)
+
+        class Provider:
+            async def stream(self, text, voice):
+                yield TTSFormat("pcm_s16le", 16000, 1, 2)
+                if drain_one:
+                    await take_one.wait()
+                    consumed.append(await anext(text))
+                    drained.set()
+                await resume.wait()
+                consumed.extend(
+                    [await anext(text) for _ in range(len(parts) - len(consumed))]
+                )
+                yield TTSAudio(b"\x01\0")
+                yield TTSSentenceEnd(0)
+
+        async def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            ready = asyncio.Event()
+            loop.call_at(loop.time(), ready.set)
+            await ready.wait()
+
+        with clock.stopped():
+            async with tts_socket(store, turn_id, Provider()) as ws:
+                for part in parts:
+                    await ws.send_json(encode_control("text", turn_id, text=part))
+                await full.wait()
+                if drain_one:
+                    take_one.set()
+                    await drained.wait()
+                await advance(3.0)
+                await ws.send_json(encode_control("text", turn_id, text=""))
+                await empty_seen.wait()
+                await advance(1.5)
+                resume.set()
+                terminal = await tts_terminal(ws)
+                if drain_one:
+                    assert terminal == (WSMsgType.TEXT, "end", None)
+                    assert consumed == parts
+                else:
+                    assert terminal == (WSMsgType.CLOSE, 1008, "audio timeout")
+
+    asyncio.run(asyncio.wait_for(run(), 15))
 
 
 @pytest.mark.parametrize("mode", ["stuck", "progressing", "peer_close"])

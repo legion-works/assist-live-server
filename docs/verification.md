@@ -5372,3 +5372,9 @@ Two Unix socket tests check the end log. In one test, the detector ends the turn
 ## Log shutdown and turn event limits
 
 The tests check shutdown with a blocked log write and with a full queue. They check the five-second playback limit for announcements and the 16-event playback buffer. A new playback pair can close the turn when the buffer is full.
+
+## Server fault checks
+
+The tests check turn timing, TTS queue deadlines, health response size, and short writes to standard error.
+The TTS tests check for an `end` message at 16,384 characters and close code `1008` at 16,385 characters.
+Each fault gave `1 failed` in an isolated copy. The same tests gave `14 passed` with unchanged server code.
