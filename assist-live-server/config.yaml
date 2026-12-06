@@ -1,5 +1,5 @@
 name: assist-live-server
-version: "0.0.0"
+version: 0.1.0-alpha.1
 slug: assist-live-server
 description: Experimental realtime voice server for Assist
 url: https://github.com/legion-works/assist-live-server
@@ -21,15 +21,15 @@ options:
   tts_provider: piper
   local_only: true
   record_transcripts: false
-  speaker_url: ""
+  speaker_url: ''
   download_models: true
-  deepgram_api_key: ""
-  openai_api_key: ""
+  deepgram_api_key: ''
+  openai_api_key: ''
   openai_transcription_delay: low
-  elevenlabs_api_key: ""
-  elevenlabs_voice_id: ""
-  elevenlabs_voice_name: ""
-  elevenlabs_voice_language: ""
+  elevenlabs_api_key: ''
+  elevenlabs_voice_id: ''
+  elevenlabs_voice_name: ''
+  elevenlabs_voice_language: ''
 schema:
   stt_provider: list(parakeet|deepgram|openai|none)
   end_rule: list(partial|checkpoint)
