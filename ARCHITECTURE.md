@@ -1,6 +1,6 @@
 # Architecture
 
-This file gives the package boundaries. The project is experimental and has no release.
+This file gives the package boundaries.
 
 ## Server
 

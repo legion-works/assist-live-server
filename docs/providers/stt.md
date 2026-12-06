@@ -1,7 +1,5 @@
 # Local voice recognition
 
-The project is experimental and has no release.
-
 ## Compatible mode
 
 The local default is `nvidia/parakeet-tdt-0.6b-v2` through `onnx-asr==0.12.0`.

@@ -133,12 +133,12 @@ def render_report(
 ## Decision
 
 {decision}
-Status: `{record["status"]}`. The project is experimental and has no release.
+Status: `{record["status"]}`.
 Default voice allowlist: `{json.dumps(defaults)}`.
 
 No voice is a default selection.
 No Kokoro model, voice, dictionary, or runtime is in this release tree.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 
 The packaged Python requirements do not include the server interpreter.
 The English phonemizer chain contains GPL and LGPL components.

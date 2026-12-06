@@ -1,6 +1,5 @@
 # Protocol version 1
 
-The project is experimental and has no release.
 UDP and WebSocket are the two candidates for device timing.
 The transport selection stays open until a device trial supplies sufficient data.
 The two transports have no preferred status.

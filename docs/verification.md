@@ -81,7 +81,6 @@ A static analysis snapshot reported 0 errors, 0 warnings, 0 info, and 0 hints ac
 
 ## Asset license policy
 
-The project is experimental and has no release. There is no server image at this time.
 The asset gate checks included files and startup downloads.
 The ESPHome source stays external to the Apache server image and this policy.
 
@@ -1620,7 +1619,6 @@ It does not check audio bytes in this metadata-only mode. The input export stays
 Human pause recordings and executable-prefix interval records are not available.
 The 250 replay trajectories do not supply the 300-command held-out pause denominator.
 The tuning and human safety acceptance steps stay pending. No freeze command ran.
-The project is experimental and has no release.
 Run the tuning and held-out commands only when the pause and prefix inputs are available:
 
 ```sh
@@ -1760,7 +1758,6 @@ See [local voice recognition](providers/stt.md) for the two cost tables, worker-
 The gateway connection to `speech_started()` is not in this provider change.
 Human pause acceptance and the target-device baseline stay pending.
 No container image, device trial, cloud call, model file, or audio file is part of this change.
-The project is experimental and has no release.
 
 ## Runtime package record for onnx-asr
 
@@ -1856,7 +1853,7 @@ Eight isolated source mutations each gave an unsatisfactory result in its target
 The non-SQLite acceptance task refuses a store failure.
 A typed `TurnExistsError`, not error text, selects HTTP `409` for concurrent opens of the same turn.
 The `feature.yml` template tells users not to include secrets or household recordings.
-The project is experimental and has no release. No device trial, cloud call, publication, or commit is part of these checks.
+These checks include no device trial, cloud call, publication, or commit.
 
 ## Audio stream boundary checks
 
@@ -1928,7 +1925,7 @@ All five streams kept transcript text out of the timing store.
 
 The nine mutations remove each boundary guard, the post-final error guard, slot release, or slot ownership.
 Each changed source parsed before its target test gave an unsatisfactory result. No mutant changed the working source.
-The project is experimental and has no release. No device trial, cloud call, publication, or commit is part of these checks.
+These checks include no device trial, cloud call, publication, or commit.
 
 ## Sentence-level local voice synthesis (2026-10-25)
 
@@ -2131,7 +2128,7 @@ PASS public data matches=0
 
 The relative public-tree task reports `NOT CHECKED public tree` because the worktree has no sibling integration checkout.
 The explicit canonical checker supplied the history and private-data check. Gitleaks found no leaks in files or history.
-No runtime dependencies or public signatures changed. The project is experimental and has no release.
+No runtime dependencies or public signatures changed.
 
 Two mutation checks tested the new guards:
 
@@ -2144,7 +2141,6 @@ The parser agreed with its saved snapshot after restoration.
 ## Explicit cloud voice adapters
 
 Date: 2026-10-25 (UTC).
-The project is experimental and has no release.
 The provider data-use and protocol sources are in [Cloud voice services](providers/cloud.md).
 
 The initial command was:

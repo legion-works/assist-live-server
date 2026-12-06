@@ -3,10 +3,10 @@
 ## Decision
 
 Use the pinned model for local cost tests. Its rights let the server download it at startup.
-Status: `included`. The project is experimental and has no release.
+Status: `included`.
 
 No model file or audio file is in this repository.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 A target-host cost test is necessary before production turn detection.
 Tests for safe turn endings are also necessary.
 

@@ -151,7 +151,7 @@ The `feature extractor` uses constructor defaults. It downloads no configuration
 ## Kokoro runtime and candidate voice
 
 Kokoro local synthesis has status `not_selected`, with `reason: technical`.
-The project is experimental and has no release. The service image does not include Kokoro.
+The service image does not include Kokoro.
 The repository does not supply Kokoro weights, voices, dictionaries, or runtime packages.
 The default voice allowlist is empty. No Kokoro component is in the startup download plan.
 

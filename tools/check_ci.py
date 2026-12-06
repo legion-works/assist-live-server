@@ -169,18 +169,19 @@ def _publishes_only_approved_images(workflow: dict) -> bool:
 
 def _release_preserves_locked_versions(config: dict) -> bool:
     packages = config["packages"]
-    version_overrides = {"version-file", "changelog-path", "plugins"}
+    if set(packages) != {"server"}:
+        return False
+    server = packages["server"]
+    version_overrides = {"version-file", "changelog-path", "plugins", "release-as"}
     return (
-        set(packages) == {"server", "client"}
-        and not version_overrides.intersection(config)
+        not version_overrides.intersection(config)
         and "extra-files" not in config
-        and all(
-            package.get("release-type") == "simple"
-            and not version_overrides.intersection(package)
-            for package in packages.values()
-        )
-        and not packages["client"].get("extra-files")
-        and packages["server"].get("extra-files")
+        and not version_overrides.intersection(server)
+        and server.get("release-type") == "simple"
+        and server.get("initial-version") == "0.1.0-alpha.1"
+        and server.get("prerelease") is True
+        and server.get("skip-changelog") is True
+        and server.get("extra-files")
         == [
             {
                 "type": "yaml",

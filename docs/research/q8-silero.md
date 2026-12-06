@@ -3,8 +3,7 @@
 ## Decision
 
 Status: `included`. License: `MIT`.
-The project is experimental and has no release.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 
 ## Owner statement
 

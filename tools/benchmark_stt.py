@@ -580,7 +580,7 @@ def render_report(
     )
     return f"""# Local STT measurements
 
-Date: 2026-10-25. The project is experimental and has no release.
+Date: 2026-10-25.
 {version_note}
 
 ## Decision

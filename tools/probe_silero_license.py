@@ -107,8 +107,7 @@ def render_report(record: dict[str, Any]) -> str:
     return (
         "# Silero model rights\n\n## Decision\n\n"
         f"Status: `{record['status']}`. License: `{record['license']}`.\n"
-        "The project is experimental and has no release.\n"
-        "Image inventory: `NOT CHECKED`. There is no image.\n\n"
+        "Image inventory: `NOT CHECKED`.\n\n"
         "## Owner statement\n\n"
         "The repository owner answered the file-scoped question with this text:\n\n"
         f"{owner_text}\n\n"

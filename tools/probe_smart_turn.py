@@ -186,10 +186,10 @@ def render_report(record: dict[str, Any], result: dict[str, Any] | None = None) 
 ## Decision
 
 {decision}
-Status: `{status}`. The project is experimental and has no release.
+Status: `{status}`.
 
 No model file or audio file is in this repository.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 A target-host cost test is necessary before production turn detection.
 Tests for safe turn endings are also necessary.
 

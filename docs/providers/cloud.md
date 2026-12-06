@@ -1,6 +1,5 @@
 # Cloud voice services
 
-The project is experimental and has no release.
 An explicit provider setting or constructor call selects a cloud provider. Credentials alone do not select a cloud provider.
 Deepgram and ElevenLabs live checks: `NOT RUN (needs operator credentials and spend approval)`.
 

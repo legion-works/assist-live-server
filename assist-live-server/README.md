@@ -1,8 +1,8 @@
 # assist-live-server app
 
-The project is experimental and has no release. No app image is available for installation.
+The Home Assistant OS app is not supported in the first public alpha.
+See the [Docker Compose instructions](../README.md#install-with-docker-compose) to install the standalone server.
 This directory contains the app definition for amd64 and aarch64.
-The image name in `config.yaml` is a future publication destination, not an availability claim.
 
 ## Build
 

@@ -397,7 +397,6 @@ def test_ci_requires_image_publisher(ci_tree):
     assert "publish-images: invalid workflow" in check_ci(ci_tree)
 
 
-@pytest.mark.parametrize("component", ["client", "server"])
 @pytest.mark.parametrize(
     "change",
     [
@@ -415,19 +414,51 @@ def test_ci_requires_image_publisher(ci_tree):
     ],
     ids=["python-strategy", "version-file", "extra-files"],
 )
-def test_ci_refuses_release_updates_to_locked_versions(ci_tree, component, change):
+def test_ci_refuses_release_updates_to_locked_versions(ci_tree, change):
     import json
 
     from tools.check_ci import check_ci
 
     relative_path = Path("release-please-config.json")
     config = json.loads((ROOT / relative_path).read_text())
-    config["packages"][component].update(change)
+    config["packages"]["server"].update(change)
     (ci_tree / relative_path).write_text(json.dumps(config))
     assert (
         "release-please: release metadata must not update uv-locked projects"
         in check_ci(ci_tree)
     )
+
+
+@pytest.mark.parametrize(
+    "fault", ["pep440", "client-package", "write-changelog"], ids=str
+)
+def test_ci_refuses_unsafe_server_alpha_proposal(ci_tree, fault):
+    import json
+
+    from tools.check_ci import check_ci
+
+    path = ci_tree / "release-please-config.json"
+    config = json.loads(path.read_text())
+    config["packages"] = {"server": config["packages"]["server"]}
+    server = config["packages"]["server"]
+    server.update(
+        {"initial-version": "0.1.0-alpha.1", "prerelease": True, "skip-changelog": True}
+    )
+
+    def release_errors():
+        path.write_text(json.dumps(config))
+        return [
+            error for error in check_ci(ci_tree) if error.startswith("release-please:")
+        ]
+
+    assert release_errors() == []
+    if fault == "pep440":
+        server["initial-version"] = "0.1.0a1"
+    elif fault == "client-package":
+        config["packages"]["client"] = {"release-type": "simple", "component": "client"}
+    else:
+        server["skip-changelog"] = False
+    assert len(release_errors()) == 1
 
 
 def test_server_release_updates_app_descriptor_version_without_changing_lock(tmp_path):
@@ -436,6 +467,8 @@ def test_server_release_updates_app_descriptor_version_without_changing_lock(tmp
     import subprocess
 
     config = json.loads((ROOT / "release-please-config.json").read_text())
+    assert set(config["packages"]) == {"server"}
+    assert config["packages"]["server"]["initial-version"] == "0.1.0-alpha.1"
     assert {
         "type": "yaml",
         "path": "/assist-live-server/config.yaml",

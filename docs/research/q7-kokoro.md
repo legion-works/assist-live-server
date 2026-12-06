@@ -3,12 +3,12 @@
 ## Decision
 
 Do not select Kokoro. Its measured cost is more than Piper.
-Status: `not_selected`. The project is experimental and has no release.
+Status: `not_selected`.
 Default voice allowlist: `[]`.
 
 No voice is a default selection.
 No Kokoro model, voice, dictionary, or runtime is in this release tree.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 
 The packaged Python requirements do not include the server interpreter.
 The English phonemizer chain contains GPL and LGPL components.

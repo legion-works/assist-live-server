@@ -1,7 +1,5 @@
 # Server configuration
 
-The project is experimental and has no release.
-
 ## Provider selection
 
 Load `ServerConfig` with `await ServerConfig.load(...)` before server setup.

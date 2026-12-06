@@ -1,7 +1,9 @@
 # Release artifacts
 
-The project is experimental. The client pre-release is for testing only.
 Local builds and `release-artifacts.yml` do not publish an artifact.
+Release Please sets the first server version to `0.1.0-alpha.1`.
+Its pull request changes the version in the app descriptor and the release manifest. It does not change Python package versions or `uv.lock`.
+Keep the changelog in `CHANGELOG.md`.
 
 ## Build and check
 
@@ -142,20 +144,17 @@ Before the first publication, complete these steps:
 5. Add a `required reviewer` to that environment before publication.
 6. Set the repository `variable` `ASSIST_LIVE_RELEASES_APPROVED` to `true` only after the maintainer gives approval.
 
-To publish, open **Actions → Publish client to PyPI → Run workflow** on the approved revision.
-Give approval for the `pypi` environment after the `build` task succeeds.
+Release Please manages the server release only. It does not change the client version in the release manifest.
+For a new client release:
 
-After the publish workflow succeeds, make an annotated tag `client-v<version>` at the published commit. Push that tag to the repository.
-This name uses the release-please component `client` and separator `-`.
+1. Set the PEP 440 version in `client/pyproject.toml`.
+2. Run `uv lock`. Record the same client version in `.release-please-manifest.json`.
+3. Run the release checks. Get approval for the revision and publication.
+4. Make and push the annotated tag `client-v<version>` at that revision.
+5. Open **Actions → Publish client to PyPI → Run workflow** on the tagged revision. The workflow checks that the tag points to the dispatched commit.
+6. Give approval for the `pypi` environment after the `build` task succeeds.
 
 After publication, run **Actions → Release artifact checks → Run workflow** on the same revision.
 Its client check uses `--require-published` to check that PyPI supplies a wheel for the specified version.
 The complete artifact workflow also checks server images. It does not publish them.
 Set `ASSIST_LIVE_RELEASES_APPROVED` to `false` after the checks.
-
-This pre-release does not use release-please.
-Its manifest keeps the client at `0.0.0`. The next release-please release selects a usual client version from that value.
-Release-please uses SemVer pre-releases, not the PEP 440 version `0.1.0a1`.
-Its Python updater writes that SemVer string directly to `project.version`.
-Sources: [versioning strategies](https://github.com/googleapis/release-please/blob/main/docs/customizing.md#versioning-strategies)
-and the [Python updater](https://github.com/googleapis/release-please/blob/main/src/updaters/python/pyproject-toml.ts).

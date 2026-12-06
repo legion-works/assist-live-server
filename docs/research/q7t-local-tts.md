@@ -3,7 +3,7 @@
 ## Decision
 
 Select Piper 1.8.0 with `en_US-lessac-medium` and four intra-op `threads`.
-Run it in-process on Python 3.14. The project is experimental and has no release.
+Run it in-process on Python 3.14.
 The selection uses technical measurements, not license terms.
 Piper starts audio 35.38 ms before Pocket at the median and uses 669.4 MiB less memory.
 
@@ -88,7 +88,7 @@ Supertonic used package 1.3.1, model 3, M1, and eight steps.
 No TTS runtime is a project dependency at this time.
 The live flag must have a Piper installation.
 No WAV, model, or raw measurement file is in this repository.
-Image inventory: `NOT CHECKED`. There is no image.
+Image inventory: `NOT CHECKED`.
 
 ## Licenses and sources
 

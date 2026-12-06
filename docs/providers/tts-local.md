@@ -1,7 +1,5 @@
 # Local voice synthesis
 
-The project is experimental and has no release.
-
 ## Engine and voice
 
 The default local provider is Piper 1.8.0, in-process on Python 3.14.

@@ -10,4 +10,4 @@ Give the change and its cause.
 - [ ] Each startup download has the same asset checks as an included file.
 - [ ] The client wheel has no server runtime.
 
-This project is experimental and has no release. Publication must have operator approval.
+Get operator approval before publication.

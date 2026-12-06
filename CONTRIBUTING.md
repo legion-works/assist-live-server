@@ -2,7 +2,7 @@
 
 ## Status
 
-The project is experimental. No server package or image release is available.
+See the [server alpha instructions](README.md#install-with-docker-compose).
 PyPI has client pre-releases. Version `0.1.0a3` is available as a wheel.
 
 Keep changes small. Add tests for changed behavior.

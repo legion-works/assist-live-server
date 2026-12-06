@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-The project is experimental. The clients `0.1.0a1`, `0.1.0a2`, and `0.1.0a3` are pre-releases on PyPI. No server package or image release is available.
+See the [first server alpha](README.md#alpha-limits) for its limits.
+Client versions `0.1.0a1`, `0.1.0a2`, and `0.1.0a3` are pre-releases on PyPI.
 
 ### Server
 
