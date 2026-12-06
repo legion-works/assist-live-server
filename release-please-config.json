@@ -9,6 +9,7 @@
       "package-name": "assist-live-server",
       "initial-version": "0.1.0-alpha.1",
       "prerelease": true,
+      "versioning": "prerelease",
       "skip-changelog": true,
       "extra-files": [
         {"type": "yaml", "path": "/assist-live-server/config.yaml", "jsonpath": "$.version"}

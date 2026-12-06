@@ -192,6 +192,7 @@ def _release_preserves_locked_versions(config: dict) -> bool:
         and server.get("release-type") == "simple"
         and server.get("initial-version") == "0.1.0-alpha.1"
         and server.get("prerelease") is True
+        and server.get("versioning") == "prerelease"
         and server.get("skip-changelog") is True
         and server.get("extra-files")
         == [

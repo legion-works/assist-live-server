@@ -2,6 +2,7 @@
 
 Local builds and `release-artifacts.yml` do not publish an artifact.
 Release Please sets the first server version to `0.1.0-alpha.1`.
+It uses the `prerelease` versioning strategy, so each subsequent release increases only the alpha number, for example `0.1.0-alpha.2`.
 Its pull request changes the version in the app descriptor and the release manifest. It does not change Python package versions or `uv.lock`.
 Keep the changelog in `CHANGELOG.md`.
 

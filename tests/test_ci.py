@@ -430,7 +430,9 @@ def test_ci_refuses_release_updates_to_locked_versions(ci_tree, change):
 
 
 @pytest.mark.parametrize(
-    "fault", ["pep440", "client-package", "write-changelog"], ids=str
+    "fault",
+    ["pep440", "client-package", "write-changelog", "default-versioning"],
+    ids=str,
 )
 def test_ci_refuses_unsafe_server_alpha_proposal(ci_tree, fault):
     import json
@@ -442,7 +444,12 @@ def test_ci_refuses_unsafe_server_alpha_proposal(ci_tree, fault):
     config["packages"] = {"server": config["packages"]["server"]}
     server = config["packages"]["server"]
     server.update(
-        {"initial-version": "0.1.0-alpha.1", "prerelease": True, "skip-changelog": True}
+        {
+            "initial-version": "0.1.0-alpha.1",
+            "prerelease": True,
+            "versioning": "prerelease",
+            "skip-changelog": True,
+        }
     )
 
     def release_errors():
@@ -456,6 +463,9 @@ def test_ci_refuses_unsafe_server_alpha_proposal(ci_tree, fault):
         server["initial-version"] = "0.1.0a1"
     elif fault == "client-package":
         config["packages"]["client"] = {"release-type": "simple", "component": "client"}
+    elif fault == "default-versioning":
+        # The default strategy turns a feature after 0.1.0-alpha.1 into 0.2.0-alpha.1.
+        del server["versioning"]
     else:
         server["skip-changelog"] = False
     assert len(release_errors()) == 1
