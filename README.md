@@ -8,7 +8,7 @@ The project has three deliverables:
 
 The root `repository.yaml` identifies the HA app repository.
 
-**First public alpha: `0.1.0-alpha.1`.** Install the standalone server with Docker Compose.
+**Public alpha: `0.1.0-alpha.2`.** Install the standalone server with Docker Compose.
 
 The server supplies timing storage, turn detection, STT, and TTS. The client supplies the integration's protocol interface.
 
@@ -19,7 +19,7 @@ Save this file as `compose.yaml` in a new directory on a Docker host:
 ```yaml
 services:
   server:
-    image: ghcr.io/legion-works/assist-live-server:0.1.0-alpha.1
+    image: ghcr.io/legion-works/assist-live-server:0.1.0-alpha.2
     ports:
       - "127.0.0.1:8099:8099"
     environment:
@@ -63,7 +63,7 @@ docker compose exec -T server assist-live-server --healthcheck
 
 ### Read the integration token and check HTTP
 
-Use a server image that includes `--print-token`. The `0.1.0-alpha.1` image does not include this option.
+The `--print-token` option is available from `0.1.0-alpha.2`.
 Run these commands in the same shell. The first command prints only the token for `SATELLITE_KEY` and does not start the server.
 
 ```sh
@@ -147,17 +147,17 @@ Run `docker compose down` to stop the server and remove its container. This keep
 To pin this release, replace the `image` value with:
 
 ```yaml
-image: ghcr.io/legion-works/assist-live-server@sha256:61c4974d2b91aea0d1603a34d3e2b46bc87a0feb036d648250d866490ac56f92
+image: ghcr.io/legion-works/assist-live-server@sha256:d23a27c6b904a3ca206fc864d835c96d5fde077c5ebf66fa1368b4ae1c122bcc
 ```
 
 This is the image index digest, not a platform manifest digest or a local image ID. To look up the digest for the tag, run:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/legion-works/assist-live-server:0.1.0-alpha.1
+docker buildx imagetools inspect ghcr.io/legion-works/assist-live-server:0.1.0-alpha.2
 ```
 
 See [source for the container images](docs/corresponding-source.md).
-Download `SHA256SUMS` and your platform archive from the [source bundles for this release](https://github.com/legion-works/assist-live-server/releases/tag/server-v0.1.0-alpha.1).
+Download `SHA256SUMS` and your platform archive from the [source bundles for this release](https://github.com/legion-works/assist-live-server/releases/tag/server-v0.1.0-alpha.2).
 Put the two files in the same directory. To check the `amd64` service archive, run:
 
 ```sh
