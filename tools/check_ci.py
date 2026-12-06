@@ -1,7 +1,10 @@
-"""Check client publication and the separate Python distributions."""
+"""Check publication workflows and the separate Python distributions."""
 
 import argparse
+import hashlib
+import json
 import os
+import re
 import subprocess
 import tempfile
 import zipfile
@@ -10,6 +13,15 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+REVIEWED_CLIENT_WHEEL_CHECK_SHA256 = (
+    "5dc14da2de0f8690d75c7ef9c89cc6482895792dc0369ff9885e895fdd7957fb"
+)
+REVIEWED_IMAGE_VERSION_SCRIPT_SHA256 = (
+    "420a3626b48b2d068cea0984c5c70ce23ab6572b15f4ad3af6f407d1e8838ccb"
+)
+REVIEWED_IMAGE_PUBLISH_SCRIPTS_SHA256 = (
+    "da9d7d1106c6825e45a217abfb5bce2941d9c2496c30924f1871cb4cd768ec18"
+)
 
 
 def _publishes_only_checked_client_wheel(workflow: dict) -> bool:
@@ -17,6 +29,9 @@ def _publishes_only_checked_client_wheel(workflow: dict) -> bool:
     build = jobs["build"]["steps"]
     publish = jobs["publish"]["steps"]
     check, upload = build[-2:]
+    checkout = [
+        step for step in build if step.get("uses", "").startswith("actions/checkout@")
+    ]
     uploads = [
         step
         for step in build
@@ -34,13 +49,11 @@ def _publishes_only_checked_client_wheel(workflow: dict) -> bool:
         and jobs["publish"].get("needs") == "build"
         and "if" not in jobs["publish"]
         and not jobs["build"].get("continue-on-error")
-        and "if" not in check
-        and not check.get("continue-on-error")
-        and check.get("run", "").splitlines()[-1:]
-        == [
-            "uv run --locked python tools/check_release.py --wheel dist "
-            '--assets assets/manifest.json --pypi-version "$CLIENT_VERSION"'
-        ]
+        and len(checkout) == 1
+        and checkout[0].get("with") == {"fetch-depth": 0, "persist-credentials": False}
+        and set(check) == {"name", "run"}
+        and hashlib.sha256(check["run"].encode()).hexdigest()
+        == REVIEWED_CLIENT_WHEEL_CHECK_SHA256
         and uploads == [upload]
         and "if" not in upload
         and upload.get("with")
@@ -57,18 +70,163 @@ def _publishes_only_checked_client_wheel(workflow: dict) -> bool:
     )
 
 
+def _publishes_only_approved_images(workflow: dict) -> bool:
+    jobs = workflow["jobs"]
+    build = jobs["build"]
+    publish = jobs["publish"]
+    build_steps = build["steps"]
+    _, download, verify, attach, push = publish["steps"]
+    checkout = [
+        step
+        for step in build_steps
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    setup_uv = [
+        step
+        for step in build_steps
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    version = [step for step in build_steps if step.get("id") == "version"]
+    artifact_dir = "${{ runner.temp }}/checked-images"
+    approval = {
+        "name": "Require publication approval",
+        "env": {"RELEASES_APPROVED": "${{ vars.ASSIST_LIVE_RELEASES_APPROVED }}"},
+        "run": 'test "$RELEASES_APPROVED" = "true"',
+    }
+    build_env = [
+        (step.get("name", step.get("run")), step["env"])
+        for step in build_steps
+        if "env" in step
+    ]
+    return (
+        workflow.get("on", workflow.get(True)) == {"workflow_dispatch": None}
+        and workflow.get("permissions") == {"contents": "read"}
+        and workflow.get("defaults") == {"run": {"shell": "bash"}}
+        and "env" not in workflow
+        and set(jobs) == {"build", "publish"}
+        and build.get("permissions", {"contents": "read"}) == {"contents": "read"}
+        and "env" not in build
+        and re.search(r"\bsecrets\b", json.dumps(build), re.IGNORECASE) is None
+        and build_env
+        == [
+            (approval["name"], approval["env"]),
+            ("uv sync --locked", {"UV_LINK_MODE": "copy"}),
+            (
+                "Build and check release images",
+                {"VERSION": "${{ steps.version.outputs.version }}"},
+            ),
+        ]
+        and build.get("outputs") == {"version": "${{ steps.version.outputs.version }}"}
+        and all("${{" not in step.get("run", "") for step in build_steps)
+        and all(
+            re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"])
+            for job in (build, publish)
+            for step in job["steps"]
+            if "uses" in step
+        )
+        and len(checkout) == 1
+        and checkout[0].get("with") == {"fetch-depth": 0, "persist-credentials": False}
+        and len(setup_uv) == 1
+        and setup_uv[0]["with"].get("enable-cache") is False
+        and len(version) == 1
+        and set(version[0]) == {"id", "name", "run"}
+        and hashlib.sha256(version[0]["run"].encode()).hexdigest()
+        == REVIEWED_IMAGE_VERSION_SCRIPT_SHA256
+        and set(publish) == {"if", "needs", "runs-on", "permissions", "steps"}
+        and publish.get("permissions") == {"contents": "write", "packages": "write"}
+        and publish.get("needs") == "build"
+        and publish.get("runs-on") == "ubuntu-24.04"
+        and all(
+            job.get("if") == "github.ref == 'refs/heads/main'"
+            and not job.get("continue-on-error")
+            and job["steps"][0] == approval
+            for job in (build, publish)
+        )
+        and set(download) == {"uses", "with"}
+        and download["uses"]
+        == "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+        and download["with"] == {"name": "checked-images", "path": artifact_dir}
+        and set(verify) == {"name", "run", "working-directory"}
+        and all(
+            set(step) == {"name", "run", "working-directory", "env"}
+            for step in (attach, push)
+        )
+        and all(
+            step["working-directory"] == artifact_dir for step in (verify, attach, push)
+        )
+        and attach["env"]
+        == push["env"]
+        == {
+            "GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+            "VERSION": "${{ needs.build.outputs.version }}",
+        }
+        and hashlib.sha256(
+            "\n".join(step["run"] for step in (verify, attach, push)).encode()
+        ).hexdigest()
+        == REVIEWED_IMAGE_PUBLISH_SCRIPTS_SHA256
+    )
+
+
+def _release_preserves_locked_versions(config: dict) -> bool:
+    packages = config["packages"]
+    version_overrides = {"version-file", "changelog-path", "plugins"}
+    return (
+        set(packages) == {"server", "client"}
+        and not version_overrides.intersection(config)
+        and "extra-files" not in config
+        and all(
+            package.get("release-type") == "simple"
+            and not version_overrides.intersection(package)
+            for package in packages.values()
+        )
+        and not packages["client"].get("extra-files")
+        and packages["server"].get("extra-files")
+        == [
+            {
+                "type": "yaml",
+                "path": "/assist-live-server/config.yaml",
+                "jsonpath": "$.version",
+            }
+        ]
+    )
+
+
 def check_ci(root: Path = ROOT) -> list[str]:
-    path = root / ".github/workflows/publish-client.yml"
+    errors = []
+    checks = (
+        (
+            "publish-client",
+            _publishes_only_checked_client_wheel,
+            "only checked client wheels can be published",
+        ),
+        (
+            "publish-images",
+            _publishes_only_approved_images,
+            "only approved images from main can be published",
+        ),
+    )
+    for name, check, message in checks:
+        path = root / f".github/workflows/{name}.yml"
+        try:
+            workflow = yaml.safe_load(path.read_text())
+        except OSError, ValueError, yaml.YAMLError:
+            errors.append(f"{name}: invalid workflow")
+            continue
+        try:
+            if check(workflow):
+                continue
+        except ValueError, KeyError, TypeError, AttributeError, IndexError:
+            pass
+        errors.append(f"{name}: {message}")
     try:
-        workflow = yaml.safe_load(path.read_text())
-    except OSError, ValueError, yaml.YAMLError:
-        return ["publish-client: invalid workflow"]
-    try:
-        if _publishes_only_checked_client_wheel(workflow):
-            return []
-    except ValueError, KeyError, TypeError, AttributeError, IndexError:
-        pass
-    return ["publish-client: only checked client wheels can be published"]
+        config = json.loads((root / "release-please-config.json").read_text())
+        if not _release_preserves_locked_versions(config):
+            errors.append(
+                "release-please: release metadata must not update uv-locked projects"
+            )
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
+        errors.append("release-please: invalid release configuration")
+    return errors
 
 
 def check_packages(
@@ -148,7 +306,7 @@ def main() -> int:
         print(f"FAIL CI: {error}")
     if errors:
         return 1
-    print("PASS client publication check")
+    print("PASS publication workflow checks")
     return 0
 
 

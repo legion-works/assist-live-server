@@ -3,7 +3,14 @@
   "include-component-in-tag": true,
   "tag-separator": "-",
   "packages": {
-    "server": {"release-type": "python", "component": "server", "package-name": "assist-live-server"},
-    "client": {"release-type": "python", "component": "client", "package-name": "assist-live-client"}
+    "server": {
+      "release-type": "simple",
+      "component": "server",
+      "package-name": "assist-live-server",
+      "extra-files": [
+        {"type": "yaml", "path": "/assist-live-server/config.yaml", "jsonpath": "$.version"}
+      ]
+    },
+    "client": {"release-type": "simple", "component": "client", "package-name": "assist-live-client"}
   }
 }

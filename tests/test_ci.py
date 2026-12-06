@@ -385,10 +385,86 @@ def test_client_wheel_has_no_server_or_manifest(tmp_path):
         )
 
 
-def test_ci_accepts_checked_client_publication_without_other_workflows(ci_tree):
+def test_ci_accepts_checked_publishers():
     from tools.check_ci import check_ci
 
-    assert not check_ci(ci_tree)
+    assert not check_ci(ROOT)
+
+
+def test_ci_requires_image_publisher(ci_tree):
+    from tools.check_ci import check_ci
+
+    assert "publish-images: invalid workflow" in check_ci(ci_tree)
+
+
+@pytest.mark.parametrize("component", ["client", "server"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"release-type": "python"},
+        {"version-file": "pyproject.toml"},
+        {
+            "extra-files": [
+                {
+                    "type": "toml",
+                    "path": "pyproject.toml",
+                    "jsonpath": "$.project.version",
+                }
+            ]
+        },
+    ],
+    ids=["python-strategy", "version-file", "extra-files"],
+)
+def test_ci_refuses_release_updates_to_locked_versions(ci_tree, component, change):
+    import json
+
+    from tools.check_ci import check_ci
+
+    relative_path = Path("release-please-config.json")
+    config = json.loads((ROOT / relative_path).read_text())
+    config["packages"][component].update(change)
+    (ci_tree / relative_path).write_text(json.dumps(config))
+    assert (
+        "release-please: release metadata must not update uv-locked projects"
+        in check_ci(ci_tree)
+    )
+
+
+def test_server_release_updates_app_descriptor_version_without_changing_lock(tmp_path):
+    import json
+    import shutil
+    import subprocess
+
+    config = json.loads((ROOT / "release-please-config.json").read_text())
+    assert {
+        "type": "yaml",
+        "path": "/assist-live-server/config.yaml",
+        "jsonpath": "$.version",
+    } in config["packages"]["server"]["extra-files"]
+    manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
+    app = yaml.safe_load((ROOT / "assist-live-server/config.yaml").read_text())
+    assert app["version"] == manifest["server"]
+
+    for file in (
+        "pyproject.toml",
+        "uv.lock",
+        "server/pyproject.toml",
+        "client/pyproject.toml",
+    ):
+        target = tmp_path / file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / file, target)
+    manifest["server"] = app["version"] = "9.8.7"
+    (tmp_path / ".release-please-manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "assist-live-server").mkdir()
+    (tmp_path / "assist-live-server/config.yaml").write_text(yaml.safe_dump(app))
+    result = subprocess.run(
+        ["uv", "sync", "--locked", "--offline", "--dry-run"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.fixture
@@ -397,6 +473,8 @@ def ci_tree(tmp_path):
     path = tmp_path / relative_path
     path.parent.mkdir(parents=True)
     path.write_bytes((ROOT / relative_path).read_bytes())
+    config = "release-please-config.json"
+    (tmp_path / config).write_bytes((ROOT / config).read_bytes())
     return tmp_path
 
 
@@ -440,6 +518,278 @@ def test_ci_refuses_publication_token_outside_publish_job(ci_tree, old, new):
     )
 
 
+def test_ci_refuses_unchecked_client_version_source(ci_tree):
+    from tools.check_ci import check_ci
+
+    path = ci_tree / ".github/workflows/publish-client.yml"
+    text = path.read_text()
+    assert 'Path("client/pyproject.toml")' in text
+    path.write_text(
+        text.replace('Path("client/pyproject.toml")', 'Path("pyproject.toml")')
+    )
+    assert "publish-client: only checked client wheels can be published" in check_ci(
+        ci_tree
+    )
+
+
+@pytest.mark.parametrize("tag_commit", ["", "different-commit", "dispatched-commit"])
+def test_client_wheel_check_requires_tag_at_dispatched_commit(tmp_path, tag_commit):
+    import os
+    import subprocess
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/publish-client.yml").read_text()
+    )
+    check = workflow["jobs"]["build"]["steps"][-2]["run"]
+    stubs = """
+uv() {
+    if [[ "$4" == -c ]]; then
+        printf '0.1.0a3\\n'
+    else
+        printf 'checked\\n' > wheel-check
+    fi
+}
+git() {
+    test "$*" = 'rev-parse --verify refs/tags/client-v0.1.0a3^{commit}' || return 2
+    test -n "$TAG_COMMIT" || return 1
+    printf '%s\\n' "$TAG_COMMIT"
+}
+"""
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", stubs + check],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_SHA": "dispatched-commit", "TAG_COMMIT": tag_commit},
+        capture_output=True,
+        text=True,
+    )
+    matching = tag_commit == "dispatched-commit"
+    assert (result.returncode == 0) == matching, result.stdout + result.stderr
+    assert (tmp_path / "wheel-check").exists() == matching
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("on:\n  workflow_dispatch:\n", "on:\n  workflow_dispatch:\n  push:\n"),
+        ("github.ref == 'refs/heads/main'", "github.ref == 'refs/heads/preview'"),
+        ("permissions:\n  contents: read\n", "permissions:\n  packages: write\n"),
+        ("  build:\n", "  build:\n    permissions:\n      packages: write\n"),
+        ("      packages: write\n", "      packages: write\n      id-token: write\n"),
+        ("      packages: write\n", "      packages: read\n"),
+        ("    needs: build\n", ""),
+        (
+            "      - uses: actions/download-artifact@",
+            "      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5\n"
+            "      - uses: actions/download-artifact@",
+        ),
+        (
+            "          export DOCKER_CONFIG=",
+            "          python repo.py\n          export DOCKER_CONFIG=",
+        ),
+        (
+            "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
+            "actions/checkout@v4",
+        ),
+        (
+            "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+            "actions/download-artifact@" + "a" * 40,
+        ),
+        (
+            'if ! test "$(git rev-parse',
+            'if false && ! test "$(git rev-parse',
+        ),
+        (
+            "version: ${{ steps.version.outputs.version }}",
+            "version: ${{ github.ref_name }}",
+        ),
+        (
+            "org.opencontainers.image.version=$VERSION",
+            "org.opencontainers.image.version=${{ github.event.head_commit.message }}",
+        ),
+        (
+            "    needs: build\n    runs-on: ubuntu-24.04",
+            "    needs: build\n    runs-on: self-hosted",
+        ),
+        (
+            "          enable-cache: false\n",
+            "          enable-cache: true\n",
+        ),
+        (
+            "      - uses: actions/upload-artifact",
+            "      - run: echo test\n        env:\n"
+            "          TOKEN: ${{ secrets.SOME_SECRET }}\n"
+            "      - uses: actions/upload-artifact",
+        ),
+        (
+            '          python-version: "3.14.3"',
+            "          python-version: ${{ secrets['PYTHON_VERSION'] }}",
+        ),
+        ("          UV_LINK_MODE: copy", "          UV_LINK_MODE: clone"),
+        (
+            "    outputs:\n",
+            "    env:\n      EXTRA_SETTING: value\n    outputs:\n",
+        ),
+        ("defaults:\n", "env:\n  EXTRA_SETTING: value\ndefaults:\n"),
+    ],
+    ids=[
+        "push-trigger",
+        "wrong-ref",
+        "top-level-write",
+        "build-write",
+        "oidc",
+        "no-write",
+        "no-gate",
+        "write-job-checkout",
+        "write-job-script",
+        "unpinned-checkout",
+        "unreviewed-download",
+        "tag-check-bypassed",
+        "output-from-ref",
+        "build-run-interpolation",
+        "self-hosted-publish",
+        "shared-uv-cache",
+        "build-secret-env",
+        "build-secret-action-input",
+        "changed-step-env",
+        "new-job-env",
+        "new-workflow-env",
+    ],
+)
+def test_ci_refuses_unrestricted_image_publication(ci_tree, old, new):
+    from tools.check_ci import check_ci
+
+    relative_path = Path(".github/workflows/publish-images.yml")
+    text = (ROOT / relative_path).read_text()
+    assert old in text
+    (ci_tree / relative_path).write_text(text.replace(old, new, 1))
+    assert (
+        "publish-images: only approved images from main can be published"
+        in check_ci(ci_tree)
+    )
+
+
+@pytest.mark.parametrize("bundle_status", [0, 23])
+def test_image_build_checks_then_bundles_each_archive(tmp_path, bundle_status):
+    import os
+    import subprocess
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/publish-images.yml").read_text()
+    )
+    build = next(
+        step["run"]
+        for step in workflow["jobs"]["build"]["steps"]
+        if step.get("name") == "Build and check release images"
+    )
+    stubs = """
+docker() {
+    for arg; do
+        if [[ "$arg" == type=oci,dest=* ]]; then
+            printf 'archive' > "${arg#type=oci,dest=}"
+        fi
+    done
+}
+tar() { printf '{}\\n'; }
+jq() { printf 'sha256:%064d\\n' 0; }
+uv() {
+    local script="$4" image="$6" output="${!#}"
+    test -s "$image"
+    printf '%s %s\\n' "$script" "${image##*/}" >> "$RUNNER_TEMP/calls"
+    if [[ "$script" == tools/build_source_bundle.py ]]; then
+        if [[ "$BUNDLE_STATUS" != 0 ]]; then return "$BUNDLE_STATUS"; fi
+        printf 'source' > "$output"
+        (cd "${output%/*}"; sha256sum -- "${output##*/}") > "$output.sha256"
+    fi
+}
+"""
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", stubs + build],
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "VERSION": "9.8.7",
+            "GITHUB_SHA": "f" * 40,
+            "BUNDLE_STATUS": str(bundle_status),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == bundle_status, result.stdout + result.stderr
+    archives = [
+        f"{target}-{arch}.tar"
+        for target in ("service", "app")
+        for arch in ("amd64", "arm64")
+    ]
+    if bundle_status:
+        archives = archives[:1]
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        f"tools/{tool}.py {archive}"
+        for archive in archives
+        for tool in ("check_release", "build_source_bundle")
+    ]
+
+
+@pytest.mark.parametrize("matches_digest", [True, False])
+def test_image_publish_verifies_bundle_digest_before_upload(tmp_path, matches_digest):
+    import hashlib
+    import io
+    import json
+    import subprocess
+    import tarfile
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/publish-images.yml").read_text()
+    )
+    verify = next(
+        step["run"]
+        for step in workflow["jobs"]["publish"]["steps"]
+        if step.get("name") == "Verify artifact SHA-256 sums"
+    )
+    bundle_sums = []
+    artifact_sums = []
+
+    def checksum(path):
+        return f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+
+    digest = "sha256:" + "a" * 64
+    for target in ("service", "app"):
+        for arch in ("amd64", "arm64"):
+            stem = f"{target}-{arch}"
+            image = tmp_path / f"{stem}.tar"
+            image.write_bytes(b"synthetic OCI archive")
+            digest_file = tmp_path / f"{stem}.digest"
+            digest_file.write_text(digest + "\n")
+            bundle = tmp_path / f"{stem}-source.tar.gz"
+            data = json.dumps(
+                {
+                    "image_digest": digest if matches_digest else "sha256:" + "b" * 64,
+                    "platform": f"linux/{arch}",
+                }
+            ).encode()
+            with tarfile.open(bundle, "w:gz") as archive:
+                member = tarfile.TarInfo("image.json")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+            bundle_sha = tmp_path / f"{bundle.name}.sha256"
+            bundle_sha.write_text(checksum(bundle))
+            bundle_sums.append(checksum(bundle))
+            artifact_sums.extend(
+                checksum(path) for path in (image, digest_file, bundle_sha)
+            )
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(bundle_sums))
+    (tmp_path / "artifact.sha256").write_text("".join(artifact_sums) + checksum(sums))
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", verify],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == (0 if matches_digest else 1), (
+        result.stdout + result.stderr
+    )
+
+
 @pytest.mark.parametrize("result", ["failure", "skipped", "cancelled", "success"])
 def test_ci_complete_fails_unless_all_jobs_succeed(tmp_path, result):
     import json
@@ -468,7 +818,12 @@ def test_release_guard_runs_fail_closed(tmp_path, approval):
     import os
     import subprocess
 
-    for name in ("release-please", "release-artifacts", "publish-client"):
+    for name in (
+        "release-please",
+        "release-artifacts",
+        "publish-client",
+        "publish-images",
+    ):
         workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
         for job in workflow["jobs"].values():
             guard = job["steps"][0]
