@@ -211,6 +211,52 @@ def test_image_accepts_recorded_noassertion_voice(tmp_path, oci):
 
 
 @pytest.mark.parametrize(
+    "notice", ["present", "missing", "whiteout", "opaque", "empty"]
+)
+def test_image_checks_piper_redistribution_materials(tmp_path, monkeypatch, notice):
+    module = checker()
+    document = asset_document()
+    url = "https://example.com/piper-tts-1.8.0.whl"
+    document["build_plan"] = [
+        {
+            "id": "piper-runtime",
+            "package": "piper-tts",
+            "version": "1.8.0",
+            "wheels": [{"url": url, "hash": "sha256:" + "a" * 64}],
+        }
+    ]
+    path = "app/licenses/espeak-ng/COPYING.UCD"
+    text = b"Unicode data permission notice\n"
+    monkeypatch.setattr(
+        module,
+        "REDISTRIBUTION_FILES",
+        {path: hashlib.sha256(text).hexdigest()},
+    )
+    files = {
+        "models/voice.onnx": b"voice weights",
+        "app/wheel-provenance.json": json.dumps(
+            [{"name": "piper-tts", "version": "1.8.0", "url": url, "sha256": "a" * 64}]
+        ).encode(),
+        "venv/piper_tts-1.8.0.dist-info/METADATA": (
+            b"Name: piper-tts\nVersion: 1.8.0\nLicense-Expression: GPL-3.0-or-later\n"
+        ),
+    }
+    if notice != "missing":
+        files[path] = text
+    upper = {
+        "whiteout": {"app/licenses/.wh.espeak-ng": b""},
+        "opaque": {"app/licenses/.wh..wh..opq": b""},
+        "empty": {path: b""},
+    }.get(notice)
+    archive = image_tar(tmp_path, files, oci=True, next_layer=upper)
+    errors, _ = module.check_image(archive, document)
+    if notice == "present":
+        assert not errors
+    else:
+        assert len(errors) == 1 and f"{path}: redistribution file" in errors[0]
+
+
+@pytest.mark.parametrize(
     "mutation, expected",
     [
         ("missing_record", "unlisted image asset"),
@@ -261,6 +307,20 @@ def test_download_plan_requires_selected_exact_pins():
     bad = copy.deepcopy(document)
     bad["download_plan"][0]["sha256"] = "0" * 64
     assert any("download-plan" in error for error in checker().check_records(bad))
+
+
+def test_image_rejects_a_startup_only_voice_configuration(tmp_path):
+    document = asset_document()
+    row = document["assets"][0]
+    path = "models/voice.onnx.json"
+    row.update(kind="tokenizer", download="startup", paths=[path])
+    document["image_inventory"] = []
+    document["download_plan"] = [
+        {"id": "voice", "url": row["url"], "sha256": row["sha256"], "path": path}
+    ]
+    archive = image_tar(tmp_path, {path: b"voice weights"})
+    errors, _ = checker().check_image(archive, document)
+    assert errors == [f"{path}: image asset is not marked bundled"]
 
 
 def test_wheel_is_model_free_and_reports_dependencies(tmp_path):
@@ -465,6 +525,13 @@ def test_catalog_is_deterministic_and_keeps_package_file_digests():
     first = module.catalog_installed(copy.deepcopy(document), ROOT / "uv.lock")
     second = module.catalog_installed(copy.deepcopy(first), ROOT / "uv.lock")
     assert first == second
+    tashkeel = next(
+        row
+        for row in first["assets"]
+        if row.get("package", {}).get("member") == "piper/tashkeel/model.onnx"
+    )
+    assert tashkeel["license"] == "MIT"
+    assert "src/piper/tashkeel/LICENSE" in tashkeel["license_sources"][0]["url"]
     fbanks = next(
         row
         for row in first["assets"]

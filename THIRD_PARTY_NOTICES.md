@@ -288,11 +288,19 @@ en_US-lessac-medium configuration and phoneme-ID map. The model card links datas
 ```
 
 The manifest uses `NOASSERTION` for these two files. It does not invent a model-weight license from the dataset license.
+Neither image contains the Lessac weights or configuration.
+With default settings, the server downloads both files from Hugging Face at first start with an empty cache.
+The server checks both SHA-256 values and uses the verified files on later starts.
 The dataset terms are `LicenseRef-Blizzard-2013-Research`:
 https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html
 
 The pinned `model card` gives the URL for those terms:
 https://huggingface.co/rhasspy/piper-voices/blob/5041a7a49ae5b3a0f30e6837769eb03fdbb231bd/en/en_US/lessac/medium/MODEL_CARD
+
+Clause 3.2 grants use of the dataset materials “exclusively for Research Purposes only,” without the right to sublicense.
+The definition of “Research Purposes” in clause 1.1 excludes commercial use of the dataset materials.
+Those terms apply to the dataset. They are not a separate grant for the weights or configuration.
+The startup download is not permission to use or redistribute either file.
 
 No dataset recording is test audio. No dataset audio is in this repository.
 
@@ -310,6 +318,8 @@ Piper uses `static linking` for the bridge, eSpeak NG, and ucd-tools at this sou
 https://github.com/espeak-ng/espeak-ng/tree/724808c5a83f9ef95fdd0db886ba7ba537ff224a
 
 The source includes `COPYING`, `COPYING.UCD`, and more file-level notices.
+The image supplies the full GPL version 3 text in the Piper wheel's `licenses/COPYING`.
+The image supplies the full Unicode notice in `/app/licenses/espeak-ng/COPYING.UCD`.
 Unicode notice source:
 https://github.com/espeak-ng/espeak-ng/blob/724808c5a83f9ef95fdd0db886ba7ba537ff224a/COPYING.UCD
 
@@ -355,7 +365,10 @@ Package declarations:
 The pinned wheels contain the complete upstream license files.
 The examined files are Piper `licenses/COPYING`, pathvalidate `licenses/LICENSE`, NumPy `licenses/LICENSE.txt`, and ONNX Runtime `onnxruntime/LICENSE`.
 The package `METADATA` files declare the licenses above. pathvalidate and ONNX Runtime declare `MIT License`.
-The NumPy declaration includes its bundled-library licenses, not only BSD-3-Clause.
+The NumPy wheel notice also lists `libgfortran`, statically linked into `numpy.libs/libscipy_openblas*.so`.
+The notice gives `GPL-3.0-or-later WITH GCC-exception-3.1` and includes the GPL and the exception texts.
+The [GCC Runtime Library Exception 3.1](https://www.gnu.org/licenses/gcc-exception-3.1.en.html) permits distribution of qualifying combinations with independent modules under their own terms.
+Keep the wheel's full notice. The exception does not remove source obligations for separate Debian GCC runtime binaries.
 
 Runtime sources:
 
@@ -407,9 +420,13 @@ onnx-asr 0.12.0. MIT. Preserve the wheel license and notices.
 onnxruntime 1.32.0. MIT. Preserve the wheel license and notices.
 piper-tts 1.8.0. GPL-3.0-or-later. Preserve the wheel license and notices.
 Nakdimon. Copyright 2022, Elazar Gershuni. MIT. Preserve piper/hebrew/LICENSE and SOURCE.
+Libtashkeel. Copyright (c) 2023 Musharraf. MIT. Preserve the Libtashkeel license.
 ```
 
 The Nakdimon file has its own MIT notice in `piper/hebrew/LICENSE`.
+The Tashkeel model has its own [MIT notice](https://github.com/OHF-Voice/piper1-gpl/blob/639388b6317fc4731e91d53da42aea68fd4166ff/src/piper/tashkeel/LICENSE).
+The wheel omits that notice. The image supplies it in `/app/licenses/libtashkeel/LICENSE`.
+Source: https://github.com/mush42/libtashkeel.
 The Piper wheel also has a different Apache license for parts of the `g2pW` bridge.
 That notice does not change the license of Piper or the Lessac voice.
 The complete upstream notices stay in the installed packages.
@@ -463,6 +480,8 @@ The Debian base keeps package notices in `/usr/share/doc/<package>/copyright`.
 Some package notices use `symbolic links` to the source package notice.
 Full license texts are in `/usr/share/common-licenses`.
 Debian source packages and copyright records are available from https://sources.debian.org/.
+See `/app/debian-source-packages.tsv` for the exact source versions in this image.
+See `/app/CORRESPONDING_SOURCE.md` for source locations and the source bundle requirements.
 The base digest sets the OS package bytes. The build installs no more OS packages.
 
 The base package inventory is:

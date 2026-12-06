@@ -82,7 +82,10 @@ License terms alone do not stop technical selection.
 
 The OCI `license label` applies Apache-2.0 only to project code.
 It points to `/app/THIRD_PARTY_NOTICES.md` for other components.
-Keep package license files, Debian notices, and the necessary `corresponding source` with redistributed binaries.
+The image keeps package license files and Debian notices.
+It adds the eSpeak NG Unicode and Libtashkeel notices missing from the Piper wheel.
+Before you distribute an image, prepare and make the exact source bundle available as specified in [Source for the container images](corresponding-source.md).
+A pass on the image check does not show that recipients can download the source bundle.
 
 ## Platform checks
 

@@ -3518,13 +3518,13 @@
       "url": "https://files.pythonhosted.org/packages/84/81/0112a7d510911f33018dc24023d1655bb772f84a4e95fe7f0180f66bbd17/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl#member=piper/tashkeel/model.onnx",
       "revision": "1.8.0",
       "sha256": "52c40d42ca094ff9ff07a091d0a1eafd7baa5cf2388e60a9cc89bacd8e5e955f",
-      "license": "GPL-3.0-or-later",
+      "license": "MIT",
       "license_sources": [
         {
           "kind": "license_text",
-          "url": "https://files.pythonhosted.org/packages/84/81/0112a7d510911f33018dc24023d1655bb772f84a4e95fe7f0180f66bbd17/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl#member=piper/tashkeel/model.onnx",
-          "quote": "License: GPL-3.0-or-later",
-          "revision_or_version": "1.8.0",
+          "url": "https://github.com/OHF-Voice/piper1-gpl/blob/639388b6317fc4731e91d53da42aea68fd4166ff/src/piper/tashkeel/LICENSE",
+          "quote": "MIT License\n\nCopyright (c) 2023 Musharraf",
+          "revision_or_version": "639388b6317fc4731e91d53da42aea68fd4166ff",
           "file_binding": {
             "path": "piper/tashkeel/model.onnx",
             "sha256": "52c40d42ca094ff9ff07a091d0a1eafd7baa5cf2388e60a9cc89bacd8e5e955f"
@@ -3533,7 +3533,7 @@
       ],
       "redistribution": true,
       "download": "included",
-      "attribution": "piper-tts 1.8.0. GPL-3.0-or-later. Preserve the wheel license and notices.",
+      "attribution": "Libtashkeel. Copyright (c) 2023 Musharraf. MIT. Preserve the Libtashkeel license.",
       "paths": [
         "build/.venv/lib/python3.14/site-packages/piper/tashkeel/model.onnx"
       ],

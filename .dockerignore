@@ -9,6 +9,13 @@
 !assets/manifest.json
 !LICENSE
 !THIRD_PARTY_NOTICES.md
+!assets/licenses/
+!assets/licenses/espeak-ng/
+!assets/licenses/espeak-ng/COPYING.UCD
+!assets/licenses/libtashkeel/
+!assets/licenses/libtashkeel/LICENSE
+!docs/
+!docs/corresponding-source.md
 !assist-live-server/
 !assist-live-server/run.py
 !tools/

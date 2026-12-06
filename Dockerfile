@@ -21,6 +21,10 @@ COPY --from=build /build/.venv /build/.venv
 COPY --from=build /build/wheel-provenance.json /app/wheel-provenance.json
 WORKDIR /app
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
+COPY docs/corresponding-source.md ./CORRESPONDING_SOURCE.md
+COPY assets/licenses/espeak-ng/COPYING.UCD ./licenses/espeak-ng/COPYING.UCD
+COPY assets/licenses/libtashkeel/LICENSE ./licenses/libtashkeel/LICENSE
+RUN dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > debian-source-packages.tsv
 USER 10001:10001
 EXPOSE 8099/tcp
 VOLUME ["/data"]

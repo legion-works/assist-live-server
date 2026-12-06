@@ -41,6 +41,38 @@ MODEL_SUFFIXES = {
 PROJECT_LABEL = (
     "Project code: Apache-2.0; third-party components: see /app/THIRD_PARTY_NOTICES.md"
 )
+SITE_PACKAGES = "build/.venv/lib/python3.14/site-packages"
+TASHKEEL_LICENSE_SOURCE = (
+    "https://github.com/OHF-Voice/piper1-gpl/blob/"
+    "639388b6317fc4731e91d53da42aea68fd4166ff/src/piper/tashkeel/LICENSE"
+)
+TASHKEEL_ATTRIBUTION = (
+    "Libtashkeel. Copyright (c) 2023 Musharraf. MIT. Preserve the Libtashkeel license."
+)
+REDISTRIBUTION_FILES: dict[str, str | None] = {
+    "app/LICENSE": None,
+    "app/THIRD_PARTY_NOTICES.md": None,
+    "app/CORRESPONDING_SOURCE.md": None,
+    "app/debian-source-packages.tsv": None,
+    "app/licenses/espeak-ng/COPYING.UCD": (
+        "be029c50df83105a810e391778b6edcb522d6cb4b4e142332aca54437a499bf7"
+    ),
+    "app/licenses/libtashkeel/LICENSE": (
+        "98dbc9a6a01badb391f2b64161742cb9cd8fcdc5cfc97486be0d49c47e98d1a8"
+    ),
+    f"{SITE_PACKAGES}/piper_tts-1.8.0.dist-info/licenses/COPYING": (
+        "0ae0485a5bd37a63e63603596417e4eb0e653334fa6c7f932ca3a0e85d4af227"
+    ),
+    f"{SITE_PACKAGES}/numpy-2.5.5.dist-info/licenses/LICENSE.txt": None,
+    "usr/share/common-licenses/Artistic": None,
+    "usr/share/common-licenses/GPL-2": None,
+    "usr/share/common-licenses/GPL-3": None,
+    "usr/share/common-licenses/LGPL-2": None,
+    "usr/share/common-licenses/LGPL-2.1": None,
+    "usr/share/common-licenses/LGPL-3": None,
+    "usr/share/doc/bash/copyright": None,
+    "usr/share/doc/libc6/copyright": None,
+}
 
 
 PACKAGE_IDS = {
@@ -168,6 +200,14 @@ def catalog_installed(document: dict[str, Any], lock: Path) -> dict[str, Any]:
                     "Preserve piper/hebrew/LICENSE and SOURCE."
                 )
             source = origin["url"] + "#member=" + str(file)
+            license_source = source
+            license_revision = distribution.version
+            if str(file) == "piper/tashkeel/model.onnx":
+                license_id = "MIT"
+                quote = "MIT License\n\nCopyright (c) 2023 Musharraf"
+                attribution = TASHKEEL_ATTRIBUTION
+                license_source = TASHKEEL_LICENSE_SOURCE
+                license_revision = "639388b6317fc4731e91d53da42aea68fd4166ff"
             record = {
                 "id": label,
                 "kind": "model",
@@ -179,9 +219,9 @@ def catalog_installed(document: dict[str, Any], lock: Path) -> dict[str, Any]:
                 "license_sources": [
                     {
                         "kind": "license_text",
-                        "url": source,
+                        "url": license_source,
                         "quote": quote,
-                        "revision_or_version": distribution.version,
+                        "revision_or_version": license_revision,
                         "file_binding": {"path": str(file), "sha256": digest},
                     }
                 ],
@@ -381,8 +421,16 @@ def check_image(
     errors = check_records(document)
     records = flatten(document["assets"], [])
     included = [row for row in records if row.get("status") == "included"]
+    required_files = (
+        {PurePosixPath(name): digest for name, digest in REDISTRIBUTION_FILES.items()}
+        if any(row["package"] == "piper-tts" for row in document.get("build_plan", []))
+        else {}
+    )
+    required_parents = {parent for path in required_files for parent in path.parents}
     assets: list[dict[str, Any]] = []
     packages: set[tuple[str, str]] = set()
+    package_versions: dict[str, str] = {}
+    copyleft_classifiers: set[str] = set()
     platforms = []
     with tarfile.open(path, "r:*") as archive:
         manifests = image_manifests(archive)
@@ -404,8 +452,10 @@ def check_image(
             bundled_paths: set[tuple[PurePosixPath, str]] = set()
             installed: dict[str, str] = {}
             origins: dict[str, dict[str, Any]] = {}
+            redistribution: dict[PurePosixPath, str | None] = {}
             for layer_name in layers:
                 layer_paths: set[tuple[PurePosixPath, str]] = set()
+                layer_redistribution: dict[PurePosixPath, str | None] = {}
                 stream = archive.extractfile(safe_member(layer_name))
                 if stream is None:
                     raise ValueError("missing image layer")
@@ -419,6 +469,11 @@ def check_image(
                             )
                             removed = str(target)
                             opaque = path_name.name == ".wh..wh..opq"
+                            for required in required_files:
+                                if required.is_relative_to(
+                                    path_name.parent if opaque else target
+                                ):
+                                    redistribution.pop(required, None)
                             removed_ids = {
                                 asset_id
                                 for asset_path, asset_id in bundled_paths
@@ -443,11 +498,20 @@ def check_image(
                                 ):
                                     errors.append(f"{row['id']}: bundled asset removed")
                             continue
+                        if path_name in required_parents and not member.isdir():
+                            for required in required_files:
+                                if required != path_name and required.is_relative_to(
+                                    path_name
+                                ):
+                                    redistribution.pop(required, None)
+                                    layer_redistribution.pop(required, None)
+                        required_file = path_name in required_files
+                        if required_file:
+                            layer_redistribution[path_name] = None
                         model = PurePosixPath(
                             name
                         ).suffix.lower() in MODEL_SUFFIXES or any(
-                            row["download"] == "included"
-                            and row["kind"] in {"model", "voice", "tokenizer"}
+                            row["kind"] in {"model", "voice", "tokenizer"}
                             and any(
                                 name == item or name.endswith("/" + item)
                                 for item in row["paths"]
@@ -481,7 +545,7 @@ def check_image(
                             and PurePosixPath(name).name.lower()
                             in {"license", "copying", "notice", "copyright"}
                         )
-                        if not (model or metadata or text):
+                        if not (model or metadata or text or required_file):
                             continue
                         content = layer.extractfile(member)
                         if content is None:
@@ -527,7 +591,16 @@ def check_image(
                                 }
                             )
                         else:
-                            data = content.read().decode("utf-8", errors="replace")
+                            if required_file and 0 < member.size <= 4 * 1024 * 1024:
+                                raw = content.read()
+                                layer_redistribution[path_name] = hashlib.sha256(
+                                    raw
+                                ).hexdigest()
+                            elif metadata or text:
+                                raw = content.read()
+                            else:
+                                continue
+                            data = raw.decode("utf-8", errors="replace")
                             if metadata:
                                 message = Parser().parsestr(data)
                                 package = (
@@ -542,6 +615,11 @@ def check_image(
                                 ).splitlines()[0]
                                 packages.add((package, license_value))
                                 installed[package] = str(message.get("Version", ""))
+                                if any(
+                                    "General Public License" in value
+                                    for value in message.get_all("Classifier", [])
+                                ):
+                                    copyleft_classifiers.add(package)
                                 if (
                                     package
                                     in {
@@ -564,6 +642,13 @@ def check_image(
                             ) and apache_claims(data, records):
                                 errors.append(f"{name}: third-party Apache-2.0 claim")
                 bundled_paths.update(layer_paths)
+                redistribution.update(layer_redistribution)
+            for required, expected_digest in required_files.items():
+                actual = redistribution.get(required)
+                if actual is None or (
+                    expected_digest is not None and actual != expected_digest
+                ):
+                    errors.append(f"{required}: redistribution file missing or invalid")
             for entry in document.get("build_plan", []):
                 package = entry["package"]
                 origin = origins.get(package, {})
@@ -594,6 +679,7 @@ def check_image(
                         )
                 if row["download"] == "included" and row["id"] not in seen:
                     errors.append(f"{row['id']}: bundled asset missing from image")
+            package_versions.update(installed)
     inventory = {
         "platforms": sorted(set(platforms)),
         "assets": sorted(assets, key=lambda row: row["path"]),
@@ -601,6 +687,8 @@ def check_image(
             [{"name": name, "license": value} for name, value in packages],
             key=lambda row: row["name"],
         ),
+        "package_versions": package_versions,
+        "copyleft_classifiers": sorted(copyleft_classifiers),
     }
     return list(dict.fromkeys(errors)), inventory
 
