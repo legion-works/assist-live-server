@@ -149,6 +149,7 @@ def test_health_capabilities_and_legacy_boolean(
     from assist_live_server.providers.piper import PiperProvider
 
     monkeypatch.setattr(PiperProvider, "destination", "local", raising=False)
+    monkeypatch.delenv("ASSIST_LIVE_VERSION", raising=False)
 
     async def run():
         registry = Registry(replay_store=replay_store)
@@ -188,6 +189,7 @@ def test_health_capabilities_and_legacy_boolean(
                     assert type(epoch) is int and epoch > 0
                     assert health == {
                         "version": 1,
+                        "server_version": "0.0.0+local",
                         "healthy": ready,
                         "turn_profile": "safe",
                         "sequence_gaps_by_satellite": {
@@ -293,7 +295,9 @@ async def health_service(tmp_path, app):
         await runner.cleanup()
 
 
-def test_health_reserves_one_byte_below_control_limit(tmp_path, store, replay_store):
+def test_health_reserves_one_byte_below_control_limit(
+    tmp_path, store, replay_store, monkeypatch
+):
     import json
     from dataclasses import asdict, replace
 
@@ -302,6 +306,8 @@ def test_health_reserves_one_byte_below_control_limit(tmp_path, store, replay_st
     from assist_live_server.app import create_app
     from assist_live_server.auth import Registry
     from assist_live_server.tts_gateway import TTSGateway
+
+    monkeypatch.setenv("ASSIST_LIVE_VERSION", "1" * MAX_CONTROL)
 
     def no_synthesis(_voice):
         pytest.fail("health must not start synthesis")
@@ -329,6 +335,7 @@ def test_health_reserves_one_byte_below_control_limit(tmp_path, store, replay_st
                 )
 
             base = await health_bytes()
+            assert json.loads(base)["server_version"] == "0.0.0+local"
             last = TTSVoice("last", "A", "en-US")
             padding = TTSVoice("voice-000", "A" * 96, "en-US")
             count, extra = divmod(

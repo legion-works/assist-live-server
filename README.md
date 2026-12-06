@@ -63,25 +63,11 @@ docker compose exec -T server assist-live-server --healthcheck
 
 ### Read the integration token and check HTTP
 
-Provisioning saves the integration token in `/data/registry.json` in the `server-data` volume. It does not print the token.
-In this alpha, the server has no command to print the integration token.
-Read the token for your satellite from the keys of the `tokens` object. Do not print the full file: it also contains device secrets.
-
-Run these commands in the same shell. The Python command selects only the integration token for `SATELLITE_KEY`:
+Use a server image that includes `--print-token`. The `0.1.0-alpha.1` image does not include this option.
+Run these commands in the same shell. The first command prints only the token for `SATELLITE_KEY` and does not start the server.
 
 ```sh
-TOKEN=$(docker compose exec -T server python - "$SATELLITE_KEY" <<'PY'
-import json
-import sys
-
-with open('/data/registry.json') as registry:
-    tokens = json.load(registry)['tokens']
-matches = [token for token, satellites in tokens.items() if sys.argv[1] in satellites]
-if len(matches) != 1:
-    sys.exit('Expected exactly one integration token for this satellite')
-print(matches[0])
-PY
-)
+TOKEN=$(docker compose run --rm --no-deps -T server assist-live-server --print-token "$SATELLITE_KEY")
 export SATELLITE_KEY TOKEN
 ```
 

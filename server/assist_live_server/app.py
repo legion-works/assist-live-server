@@ -3,6 +3,8 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
+import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -66,6 +68,7 @@ from .store import (
 from .tts_gateway import TTSGateway
 
 UDP_ADDRESS = web.AppKey("udp_address", tuple[str, int])
+SERVER_VERSION = web.AppKey("server_version", str)
 TEXT_IDLE_TIMEOUT = 30.0
 AUDIO_QUEUE_CHUNKS = 16
 MAX_AUTH_CONNECTIONS = 64
@@ -296,6 +299,12 @@ def create_app(
     app = web.Application(
         client_max_size=MAX_CONTROL, middlewares=[errors, connections]
     )
+    version = os.environ.get("ASSIST_LIVE_VERSION", "")
+    app[SERVER_VERSION] = (
+        version
+        if re.fullmatch(r"[0-9][A-Za-z0-9_.+-]{0,127}", version)
+        else "0.0.0+local"
+    )
     timing = ingress or TimingIngress(registry)
     if timing.registry is not registry:
         raise ValueError("ingress registry mismatch")
@@ -477,6 +486,7 @@ def create_app(
             unavailable["credentials"] = "credential_blocked"
         body = {
             "version": 1,
+            "server_version": app[SERVER_VERSION],
             "turn_profile": providers.config.turn_profile
             if providers is not None
             else audio_gateway.turn_profile

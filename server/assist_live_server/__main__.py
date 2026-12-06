@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import signal
+import sys
 import tempfile
 import threading
 from contextlib import suppress
@@ -260,7 +261,7 @@ async def serve() -> None:
     factory = await ProviderFactory.load(config, cache=cache)
     from aiohttp import web
 
-    from .app import create_app
+    from .app import SERVER_VERSION, create_app
     from .store import SQLiteStore
 
     registry_path = data / "registry.json"
@@ -271,9 +272,8 @@ async def serve() -> None:
         registry.save()
     store = SQLiteStore(data / "turns.sqlite3")
     try:
-        runner = web.AppRunner(
-            create_app(registry, store, providers=factory), access_log=None
-        )
+        app = create_app(registry, store, providers=factory)
+        runner = web.AppRunner(app, access_log=None)
         try:
             await runner.setup()
             host = os.environ.get("ASSIST_LIVE_HOST", "0.0.0.0")
@@ -283,7 +283,10 @@ async def serve() -> None:
             site = web.TCPSite(runner, host, port)
             await site.start()
             address = runner.addresses[0]
-            print(f"PASS server: listening {address[1]}", flush=True)
+            print(
+                f"PASS server: listening {address[1]} version {app[SERVER_VERSION]}",
+                flush=True,
+            )
             stop = asyncio.Event()
             loop = asyncio.get_running_loop()
             for sig in (signal.SIGINT, signal.SIGTERM):
@@ -297,10 +300,48 @@ async def serve() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fetch-models", action="store_true")
-    parser.add_argument("--healthcheck", action="store_true")
-    parser.add_argument("--check-credentials", action="store_true")
+    command = parser.add_mutually_exclusive_group()
+    command.add_argument("--fetch-models", action="store_true")
+    command.add_argument("--healthcheck", action="store_true")
+    command.add_argument("--check-credentials", action="store_true")
+    command.add_argument("--print-token", metavar="SATELLITE")
     args = parser.parse_args(argv)
+    if args.print_token is not None:
+        from assist_live_client.models import identifier
+
+        try:
+            satellite = identifier(args.print_token)
+        except ValueError:
+            print("FAIL token: invalid satellite identifier", file=sys.stderr)
+            return 1
+        data = Path(os.environ.get("ASSIST_LIVE_DATA", "/data"))
+        try:
+            registry = Registry.load(data / "registry.json")
+            matches = []
+            for stored_token, names in registry.tokens.items():
+                if not isinstance(names, list) or not all(
+                    isinstance(name, str) for name in names
+                ):
+                    raise ValueError("invalid token binding")
+                if satellite in names:
+                    matches.append(stored_token)
+        except (
+            AttributeError,
+            KeyError,
+            MemoryError,
+            OSError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ):
+            print("FAIL token: registry unreadable", file=sys.stderr)
+            return 1
+        if len(matches) != 1:
+            reason = "several integration tokens" if matches else "no integration token"
+            print(f"FAIL token: {reason}", file=sys.stderr)
+            return 1
+        print(matches[0])
+        return 0
     try:
         if args.healthcheck:
             data = Path(os.environ.get("ASSIST_LIVE_DATA", "/data"))

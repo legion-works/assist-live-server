@@ -639,6 +639,7 @@ git() {
             "org.opencontainers.image.version=$VERSION",
             "org.opencontainers.image.version=${{ github.event.head_commit.message }}",
         ),
+        ("ASSIST_LIVE_VERSION=$VERSION", "ASSIST_LIVE_VERSION=0.0.0+local"),
         (
             "    needs: build\n    runs-on: ubuntu-24.04",
             "    needs: build\n    runs-on: self-hosted",
@@ -679,6 +680,7 @@ git() {
         "tag-check-bypassed",
         "output-from-ref",
         "build-run-interpolation",
+        "build-version-not-from-release",
         "self-hosted-publish",
         "shared-uv-cache",
         "build-secret-env",
@@ -716,11 +718,20 @@ def test_image_build_checks_then_bundles_each_archive(tmp_path, bundle_status):
     )
     stubs = """
 docker() {
+    local version_count=0
     for arg; do
+        if [[ "$arg" == ASSIST_LIVE_VERSION=* ]]; then
+            test "$arg" = 'ASSIST_LIVE_VERSION=9.8.7'
+            version_count=$(( version_count + 1 ))
+        fi
         if [[ "$arg" == type=oci,dest=* ]]; then
             printf 'archive' > "${arg#type=oci,dest=}"
         fi
     done
+    if [[ "$version_count" != 1 ]]; then
+        echo 'missing image version build argument' >&2
+        return 1
+    fi
 }
 tar() { printf '{}\\n'; }
 jq() { printf 'sha256:%064d\\n' 0; }

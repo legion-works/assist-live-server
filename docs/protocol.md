@@ -40,6 +40,7 @@ Authenticated `GET /health` gives this body:
 ```json
 {
   "version": 1,
+  "server_version": "0.0.0+local",
   "healthy": true,
   "turn_profile": "safe",
   "capabilities": {
@@ -55,6 +56,10 @@ Authenticated `GET /health` gives this body:
   "destinations": {"stt": "local", "tts": "local"}
 }
 ```
+
+`version` is the protocol version. `server_version` is the service version.
+Release images set `ASSIST_LIVE_VERSION` to the release version at build time.
+The server logs this version at startup. If the value is missing or invalid, the server uses `0.0.0+local`.
 
 `healthy` is `true` only when the store and replay storage are available.
 This value shows liveness and store readiness.
@@ -1187,7 +1192,7 @@ They do not keep `data.pre_roll_ms`, because an unmatched record has no turn aud
 
 | Route | Contract |
 |---|---|
-| `GET /health` | Authenticated `{"version": 1, "healthy": true, "turn_profile": "safe", "capabilities": {"stt": true, "tts": true}}`. `healthy` shows store readiness, and `capabilities` shows audio paths. |
+| `GET /health` | Authenticated. `version` gives the protocol version and `server_version` gives the service version. `healthy` shows store readiness, and `capabilities` shows audio paths. |
 | `GET /v1/bindings` | List of approved anonymous satellite mappings |
 | `POST /v1/turns` | Open a turn in the store |
 | `POST /v1/event` | Append an integration or HA-state timing event |

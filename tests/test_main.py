@@ -240,17 +240,34 @@ def test_startup_refuses_short_cloud_stt_credential(
 
 
 @pytest.mark.parametrize("provisioned", [False, True])
-@pytest.mark.parametrize("turn_profile", [None, "fast"], ids=["default", "fast"])
-def test_valid_startup_serves_health(tmp_path, provisioned, turn_profile):
+@pytest.mark.parametrize(
+    ("turn_profile", "configured_version", "expected_version"),
+    [
+        (None, None, "0.0.0+local"),
+        ("fast", "1.2.3-alpha.4", "1.2.3-alpha.4"),
+        (None, "1.0\nFAIL", "0.0.0+local"),
+        (None, "1.0\n", "0.0.0+local"),
+        (None, "1.0\x1b[2J", "0.0.0+local"),
+        (None, "1 0", "0.0.0+local"),
+        (None, "1" * 129, "0.0.0+local"),
+    ],
+    ids=["default", "fast", "newline", "trailing-newline", "control", "space", "long"],
+)
+def test_valid_startup_serves_health(
+    tmp_path, provisioned, turn_profile, configured_version, expected_version
+):
     if provisioned:
         registry = Registry(tmp_path / "registry.json")
         registry.bind("test-satellite", "test-satellite", b"x" * 32)
         registry.add_token("synthetic-health-token", ["test-satellite"])
     env = environment(tmp_path)
+    env.pop("ASSIST_LIVE_VERSION", None)
     if turn_profile is None:
         env.pop("ASSIST_LIVE_TURN_PROFILE", None)
     else:
         env["ASSIST_LIVE_TURN_PROFILE"] = turn_profile
+    if configured_version is not None:
+        env["ASSIST_LIVE_VERSION"] = configured_version
     process = subprocess.Popen(
         entrypoint_command(tmp_path, "server"),
         env=env,
@@ -262,7 +279,7 @@ def test_valid_startup_serves_health(tmp_path, provisioned, turn_profile):
         assert select.select([process.stdout], [], [], STARTUP_GUARD)[0]
         line = process.stdout.readline()
         assert line.startswith("PASS server: listening "), line
-        port = int(line.split()[-1])
+        port = int(line.split()[3])
         health = subprocess.run(
             entrypoint_command(tmp_path, "health", "--healthcheck"),
             env={**environment(tmp_path), "ASSIST_LIVE_PORT": str(port)},
@@ -281,12 +298,17 @@ def test_valid_startup_serves_health(tmp_path, provisioned, turn_profile):
             )
             with urlopen(request, timeout=5) as response:
                 assert response.status == 200
-                assert json.load(response)["turn_profile"] == (turn_profile or "safe")
+                body = json.load(response)
+                assert body["turn_profile"] == (turn_profile or "safe")
+                assert body["version"] == 1
+                assert body["server_version"] == expected_version
         assert "synthetic-password-value" not in line
     finally:
         process.terminate()
         stdout, stderr = process.communicate(timeout=10)
     assert process.returncode == 0
+    assert line == f"PASS server: listening {port} version {expected_version}\n"
+    assert f"version {expected_version}" not in stdout + stderr
     assert json.loads((tmp_path / "server-imports.json").read_text()) == []
     assert "synthetic-password-value" not in stdout + stderr
     assert (tmp_path / "turns.sqlite3").exists()
@@ -373,7 +395,7 @@ raise SystemExit(status)
             assert line.startswith("PASS server: listening "), line
             health = subprocess.run(
                 [sys.executable, "-m", "assist_live_server", "--healthcheck"],
-                env={**env, "ASSIST_LIVE_PORT": line.split()[-1]},
+                env={**env, "ASSIST_LIVE_PORT": line.split()[3]},
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -438,6 +460,110 @@ print("PASS runtime failure at construction")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "PASS runtime failure at construction\n"
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("satellite", "bindings", "failure"),
+    [
+        ("kitchen", ["hall"], None),
+        ("kitchen", ["kitchen_2"], None),
+        ("kitchen", ["kitchen"], "several integration tokens"),
+        ("garage", ["hall"], "no integration token"),
+        ("bad satellite", ["hall"], "invalid satellite identifier"),
+        ("kitchen", None, "registry unreadable"),
+    ],
+    ids=["one", "prefix", "several", "none", "invalid", "missing-registry"],
+)
+def test_print_token_reads_only_selected_token(tmp_path, satellite, bindings, failure):
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "registry.json"
+    if bindings is not None:
+        registry = Registry(path)
+        registry.bind("kitchen-device", "kitchen", b"synthetic-kitchen-key")
+        registry.bind("second-device", "kitchen_2", b"synthetic-second-key")
+        registry.bind("hall-device", "hall", b"synthetic-hall-key")
+        registry.add_token("synthetic-first-token", ["kitchen"])
+        registry.add_token("synthetic-second-token", bindings)
+        path.chmod(0o400)
+    before = path.read_bytes() if path.exists() else None
+    data.chmod(0o500)
+    try:
+        result = subprocess.run(
+            entrypoint_command(tmp_path, "print-token", "--print-token", satellite),
+            env=environment(data),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert sorted(p.name for p in data.iterdir()) == (
+            [] if before is None else ["registry.json"]
+        )
+        if before is not None:
+            assert path.read_bytes() == before
+    finally:
+        data.chmod(0o700)
+    assert json.loads((tmp_path / "print-token-imports.json").read_text()) == []
+    assert (result.returncode, result.stdout, result.stderr) == (
+        (0, "synthetic-first-token\n", "")
+        if failure is None
+        else (1, "", f"FAIL token: {failure}\n")
+    )
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    ["kitchen_2", {"kitchen": True}, [123, "kitchen"]],
+    ids=["string", "mapping", "non-string-name"],
+)
+def test_print_token_refuses_invalid_registry_bindings(tmp_path, bindings):
+    path = tmp_path / "registry.json"
+    path.write_text(
+        json.dumps({"devices": {}, "tokens": {"synthetic-value": bindings}})
+    )
+    path.chmod(0o600)
+    result = subprocess.run(
+        entrypoint_command(tmp_path, "invalid-bindings", "--print-token", "kitchen"),
+        env=environment(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "",
+        "FAIL token: registry unreadable\n",
+    )
+
+
+def test_print_token_refuses_deeply_nested_registry(tmp_path):
+    path = tmp_path / "registry.json"
+    path.write_text("[" * 200_000 + "0" + "]" * 200_000)
+    path.chmod(0o600)
+    result = subprocess.run(
+        entrypoint_command(tmp_path, "nested-registry", "--print-token", "kitchen"),
+        env=environment(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "",
+        "FAIL token: registry unreadable\n",
+    )
+
+
+def test_print_token_reports_registry_memory_error(tmp_path, monkeypatch, capsys):
+    from assist_live_server.__main__ import main
+
+    def fail_load(_path):
+        raise MemoryError("synthetic registry failure")
+
+    monkeypatch.setenv("ASSIST_LIVE_DATA", str(tmp_path))
+    monkeypatch.setattr(Registry, "load", fail_load)
+    assert main(["--print-token", "kitchen"]) == 1
+    assert capsys.readouterr() == ("", "FAIL token: registry unreadable\n")
 
 
 def test_health_failure_has_its_own_sanitized_line(tmp_path):
@@ -680,7 +806,7 @@ raise SystemExit(startup.main([]))
         line = process.stdout.readline()
         assert line.startswith("PASS server: listening "), line
         request = Request(
-            f"http://127.0.0.1:{int(line.split()[-1])}/health",
+            f"http://127.0.0.1:{int(line.split()[3])}/health",
             headers={"Authorization": "Bearer synthetic-health-token"},
         )
         with urlopen(request, timeout=5) as response:

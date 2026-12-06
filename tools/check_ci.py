@@ -19,6 +19,9 @@ REVIEWED_CLIENT_WHEEL_CHECK_SHA256 = (
 REVIEWED_IMAGE_VERSION_SCRIPT_SHA256 = (
     "420a3626b48b2d068cea0984c5c70ce23ab6572b15f4ad3af6f407d1e8838ccb"
 )
+REVIEWED_IMAGE_BUILD_SCRIPT_SHA256 = (
+    "be4fd8ba34e0a7b60852199ef78a9aa856522f92feea583c8001899c8f92b7ee"
+)
 REVIEWED_IMAGE_PUBLISH_SCRIPTS_SHA256 = (
     "da9d7d1106c6825e45a217abfb5bce2941d9c2496c30924f1871cb4cd768ec18"
 )
@@ -87,6 +90,11 @@ def _publishes_only_approved_images(workflow: dict) -> bool:
         if step.get("uses", "").startswith("astral-sh/setup-uv@")
     ]
     version = [step for step in build_steps if step.get("id") == "version"]
+    image_build = [
+        step
+        for step in build_steps
+        if step.get("name") == "Build and check release images"
+    ]
     artifact_dir = "${{ runner.temp }}/checked-images"
     approval = {
         "name": "Require publication approval",
@@ -132,6 +140,10 @@ def _publishes_only_approved_images(workflow: dict) -> bool:
         and set(version[0]) == {"id", "name", "run"}
         and hashlib.sha256(version[0]["run"].encode()).hexdigest()
         == REVIEWED_IMAGE_VERSION_SCRIPT_SHA256
+        and len(image_build) == 1
+        and set(image_build[0]) == {"name", "env", "run"}
+        and hashlib.sha256(image_build[0]["run"].encode()).hexdigest()
+        == REVIEWED_IMAGE_BUILD_SCRIPT_SHA256
         and set(publish) == {"if", "needs", "runs-on", "permissions", "steps"}
         and publish.get("permissions") == {"contents": "write", "packages": "write"}
         and publish.get("needs") == "build"

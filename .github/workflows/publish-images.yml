@@ -83,6 +83,7 @@ jobs:
               stem="$target-$arch"
               archive="$artifacts/$stem.tar"
               docker buildx build --platform "$platform" --target "$target" \
+                --build-arg "ASSIST_LIVE_VERSION=$VERSION" \
                 --label "org.opencontainers.image.version=$VERSION" \
                 --label "org.opencontainers.image.revision=$GITHUB_SHA" \
                 --provenance=false --output "type=oci,dest=$archive" .
