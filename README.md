@@ -53,7 +53,7 @@ docker compose up -d
 
 For the first start, internet access and about 700 MiB of free space in `server-data` are necessary.
 The server downloads the models when `ASSIST_LIVE_LOCAL_ONLY` is `true`.
-In a test with a fast internet connection, the server was `healthy` after about 57 seconds. A restart with cached models took about 6 seconds.
+A slow download makes the first start longer. In two tests on the same connection, the server was `healthy` after 57 seconds and after 227 seconds. A restart with cached models took about 6 seconds.
 
 Run `docker compose ps` until the server status shows `healthy`. Then run the server health check:
 
