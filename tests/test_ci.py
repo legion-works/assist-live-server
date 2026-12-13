@@ -744,7 +744,10 @@ docker() {
     fi
 }
 tar() { printf '{}\\n'; }
-jq() { printf 'sha256:%064d\\n' 0; }
+jq() {
+    cat >/dev/null
+    printf 'sha256:%064d\\n' 0
+}
 uv() {
     local script="$4" image="$6" output="${!#}"
     test -s "$image"

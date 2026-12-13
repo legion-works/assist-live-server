@@ -5374,3 +5374,33 @@ The tests check shutdown with a blocked log write and with a full queue. They ch
 The tests check turn timing, TTS queue deadlines, health response size, and short writes to standard error.
 The TTS tests check for an `end` message at 16,384 characters and close code `1008` at 16,385 characters.
 Each fault gave `1 failed` in an isolated copy. The same tests gave `14 passed` with unchanged server code.
+
+## Python 3.14.11 image and CI checks (2026-12-13 UTC)
+
+The Dockerfile uses `python:3.14.11-slim-bookworm` in `build` and `runtime`.
+`docker buildx imagetools inspect` gave this OCI index digest:
+
+```text
+sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+```
+
+See the [Python 3.14.11 changelog](https://docs.python.org/release/3.14.11/whatsnew/changelog.html#security).
+CI keeps Python `3.14.2` for the minimum-version test.
+The `uv` versions `0.13.9` through `0.13.14` had no download for CPython `3.14.11` on Linux amd64.
+`uv 0.13.15` installed and ran that version. The workflows use `uv 0.13.15`.
+
+The first test run gave `317 passed` on Python `3.14.11` and `316 passed, 1 failed` on Python `3.14.3`.
+In `test_image_build_checks_then_bundles_each_archive[0]`, the shell command gave exit `141`.
+Eight subsequent runs of that test on Python `3.14.3` gave `8 passed` before the repair.
+The `jq` test stub reads all its input before it writes the result.
+
+After this change, the same set gave `317 passed` on each Python version.
+The CI test gave `2 passed` in each of 20 runs on each Python version.
+Ruff format, Ruff lint, mypy, actionlint, `tools/check_ci.py`, and `git diff --check` gave exit `0`.
+
+Buildx built the `service` and `app` targets for `linux/amd64`.
+`tools/check_release.py` gave `PASS release checks` for each OCI archive.
+The `service` image printed Python `3.14.11`.
+The `service` container used a temporary data volume, no network, and no model providers.
+`GET /health` without a token gave HTTP `401`.
+The Debian package list had the same 97 names as the notices.

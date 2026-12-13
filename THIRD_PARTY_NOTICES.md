@@ -462,14 +462,14 @@ The image checker compares this record with the manifest and installed metadata.
 
 ## Base image and operating-system packages
 
-The base is the official `python:3.14.10-slim-bookworm` multi-platform image:
+The base is the official `python:3.14.11-slim-bookworm` multi-platform image:
 
 ```text
-sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
+sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
 ```
 
-Python uses the PSF license. Its license text is `/usr/local/lib/python3.14/LICENSE.txt`.
-Source: https://www.python.org/downloads/release/python-31410/.
+Python `3.14.11` uses the PSF license. Its license text is `/usr/local/lib/python3.14/LICENSE.txt`.
+Source: https://www.python.org/downloads/release/python-31411/.
 The base image also keeps its `pip` installer, its MIT notice files, and its Python headers.
 The server does not use these files. The image does not delete base-image package files.
 
