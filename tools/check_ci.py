@@ -17,7 +17,7 @@ REVIEWED_CLIENT_WHEEL_CHECK_SHA256 = (
     "5dc14da2de0f8690d75c7ef9c89cc6482895792dc0369ff9885e895fdd7957fb"
 )
 REVIEWED_IMAGE_VERSION_SCRIPT_SHA256 = (
-    "420a3626b48b2d068cea0984c5c70ce23ab6572b15f4ad3af6f407d1e8838ccb"
+    "e955ce62aa915b1c28977e592fcd4c29e05f5856ea6de980cfd388bc6a0b47e5"
 )
 REVIEWED_IMAGE_BUILD_SCRIPT_SHA256 = (
     "be4fd8ba34e0a7b60852199ef78a9aa856522f92feea583c8001899c8f92b7ee"
@@ -181,9 +181,9 @@ def _publishes_only_approved_images(workflow: dict) -> bool:
 
 def _release_preserves_locked_versions(config: dict) -> bool:
     packages = config["packages"]
-    if set(packages) != {"server"}:
+    if set(packages) != {"."}:
         return False
-    server = packages["server"]
+    server = packages["."]
     version_overrides = {"version-file", "changelog-path", "plugins", "release-as"}
     return (
         not version_overrides.intersection(config)
@@ -237,6 +237,19 @@ def check_ci(root: Path = ROOT) -> list[str]:
         if not _release_preserves_locked_versions(config):
             errors.append(
                 "release-please: release metadata must not update uv-locked projects"
+            )
+        server = config["packages"].get(".", {})
+        if set(server.get("exclude-paths", [])) != {".github", "protocol", "tests"}:
+            errors.append(
+                "release-please: server release paths must cover "
+                "Dockerfile and image inputs"
+            )
+        if not any(
+            section["type"] == "build" and section.get("hidden", False) is False
+            for section in server.get("changelog-sections", [])
+        ):
+            errors.append(
+                "release-please: build commits must appear in server release notes"
             )
     except OSError, ValueError, KeyError, TypeError, AttributeError:
         errors.append("release-please: invalid release configuration")

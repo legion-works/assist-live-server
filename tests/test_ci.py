@@ -391,6 +391,42 @@ def test_ci_accepts_checked_publishers():
     assert not check_ci(ROOT)
 
 
+def test_ci_requires_build_commits_in_server_release_notes(ci_tree):
+    import json
+
+    from tools.check_ci import check_ci
+
+    path = ci_tree / "release-please-config.json"
+    config = json.loads(path.read_text())
+    server = next(iter(config["packages"].values()))
+    server["changelog-sections"] = [
+        {"type": kind, "section": kind, "hidden": kind == "build"}
+        for kind in ("feat", "fix", "deps", "build")
+    ]
+    path.write_text(json.dumps(config))
+
+    assert "release-please: build commits must appear in server release notes" in (
+        check_ci(ci_tree)
+    )
+
+
+def test_ci_refuses_release_path_filter_that_drops_dockerfile(ci_tree):
+    import json
+
+    from tools.check_ci import check_ci
+
+    path = ci_tree / "release-please-config.json"
+    config = json.loads(path.read_text())
+    server = next(iter(config["packages"].values()))
+    server.setdefault("exclude-paths", []).append(".")
+    path.write_text(json.dumps(config))
+
+    assert (
+        "release-please: server release paths must cover Dockerfile and image inputs"
+        in (check_ci(ci_tree))
+    )
+
+
 def test_ci_requires_image_publisher(ci_tree):
     from tools.check_ci import check_ci
 
@@ -421,7 +457,7 @@ def test_ci_refuses_release_updates_to_locked_versions(ci_tree, change):
 
     relative_path = Path("release-please-config.json")
     config = json.loads((ROOT / relative_path).read_text())
-    config["packages"]["server"].update(change)
+    config["packages"]["."].update(change)
     (ci_tree / relative_path).write_text(json.dumps(config))
     assert (
         "release-please: release metadata must not update uv-locked projects"
@@ -441,8 +477,8 @@ def test_ci_refuses_unsafe_server_alpha_proposal(ci_tree, fault):
 
     path = ci_tree / "release-please-config.json"
     config = json.loads(path.read_text())
-    config["packages"] = {"server": config["packages"]["server"]}
-    server = config["packages"]["server"]
+    config["packages"] = {".": config["packages"]["."]}
+    server = config["packages"]["."]
     server.update(
         {
             "initial-version": "0.1.0-alpha.1",
@@ -477,16 +513,16 @@ def test_server_release_updates_app_descriptor_version_without_changing_lock(tmp
     import subprocess
 
     config = json.loads((ROOT / "release-please-config.json").read_text())
-    assert set(config["packages"]) == {"server"}
-    assert config["packages"]["server"]["initial-version"] == "0.1.0-alpha.1"
+    assert set(config["packages"]) == {"."}
+    assert config["packages"]["."]["initial-version"] == "0.1.0-alpha.1"
     assert {
         "type": "yaml",
         "path": "/assist-live-server/config.yaml",
         "jsonpath": "$.version",
-    } in config["packages"]["server"]["extra-files"]
+    } in config["packages"]["."]["extra-files"]
     manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
     app = yaml.safe_load((ROOT / "assist-live-server/config.yaml").read_text())
-    assert app["version"] == manifest["server"]
+    assert app["version"] == manifest["."]
 
     for file in (
         "pyproject.toml",
@@ -497,7 +533,7 @@ def test_server_release_updates_app_descriptor_version_without_changing_lock(tmp
         target = tmp_path / file
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / file, target)
-    manifest["server"] = app["version"] = "9.8.7"
+    manifest["."] = app["version"] = "9.8.7"
     (tmp_path / ".release-please-manifest.json").write_text(json.dumps(manifest))
     (tmp_path / "assist-live-server").mkdir()
     (tmp_path / "assist-live-server/config.yaml").write_text(yaml.safe_dump(app))

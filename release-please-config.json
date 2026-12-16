@@ -3,7 +3,7 @@
   "include-component-in-tag": true,
   "tag-separator": "-",
   "packages": {
-    "server": {
+    ".": {
       "release-type": "simple",
       "component": "server",
       "package-name": "assist-live-server",
@@ -11,6 +11,15 @@
       "prerelease": true,
       "versioning": "prerelease",
       "skip-changelog": true,
+      "exclude-paths": [".github", "protocol", "tests"],
+      "changelog-sections": [
+        {"type": "feat", "section": "Features"},
+        {"type": "fix", "section": "Bug Fixes"},
+        {"type": "perf", "section": "Performance Improvements"},
+        {"type": "revert", "section": "Reverts"},
+        {"type": "deps", "section": "Dependencies"},
+        {"type": "build", "section": "Build System"}
+      ],
       "extra-files": [
         {"type": "yaml", "path": "/assist-live-server/config.yaml", "jsonpath": "$.version"}
       ]

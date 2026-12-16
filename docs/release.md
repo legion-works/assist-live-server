@@ -6,6 +6,9 @@ It uses the `prerelease` versioning strategy, so each subsequent release increas
 Its pull request changes the version in the app descriptor and the release manifest. It does not change Python package versions or `uv.lock`.
 Keep the changelog in `CHANGELOG.md`.
 
+Release Please can propose a server release for a `feat:`, `fix:`, `perf:`, `revert:`, `deps:`, or `build:` commit.
+Use `docs:` for changes to documentation only: the path filter keeps all of `docs/` because the image contains `docs/corresponding-source.md`.
+
 ## Build and check
 
 Run these commands from the repository root. Set `RUNROOT` to a temporary output directory.

@@ -46,7 +46,7 @@ jobs:
           import yaml
 
           manifest = json.loads(Path(".release-please-manifest.json").read_text())
-          version = manifest["server"]
+          version = manifest["."]
           app = yaml.safe_load(Path("assist-live-server/config.yaml").read_text())
           if version == "0.0.0" or not re.fullmatch(r"[0-9][a-zA-Z0-9_.-]{0,127}", version):
               raise SystemExit("Server release needs a non-placeholder version that is a valid image tag")
