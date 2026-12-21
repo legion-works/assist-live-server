@@ -12,8 +12,10 @@ import sys
 import tempfile
 import threading
 from contextlib import suppress
+from http.client import HTTPException
 from os import write
 from pathlib import Path
+from ssl import SSLError
 from time import monotonic
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -71,10 +73,15 @@ def _write_stt_end_logs(
                 data = data[written:]
 
 
-class ModelDownloadLimitError(ValueError):
+class ModelDownloadError(ValueError):
     def __init__(self, reason: str, asset: str) -> None:
         super().__init__(f"{reason}: {asset}")
         self.reason = reason
+        self.asset = asset
+
+
+class ModelDownloadLimitError(ModelDownloadError):
+    pass
 
 
 def boolean(name: str, default: str) -> bool:
@@ -105,6 +112,8 @@ def download_records(document: dict[str, Any]) -> list[dict[str, Any]]:
             or row["kind"] not in {"model", "voice", "tokenizer"}
             or row["download"] != "startup"
             or entry["id"] in seen
+            or not isinstance(entry["id"], str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", entry["id"])
             or any(entry[key] != row[key] for key in ("url", "sha256"))
             or entry["path"] not in row["paths"]
             or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
@@ -180,16 +189,28 @@ def fetch_plan(
                                     )
                                 digest.update(data)
                                 output.write(data)
-                    except (TimeoutError, URLError) as error:
-                        if isinstance(error, URLError) and not isinstance(
-                            error.reason, TimeoutError
+                    except HTTPError as error:
+                        with error:
+                            raise ModelDownloadError(
+                                f"HTTP {error.code}", entry["id"]
+                            ) from None
+                    except (
+                        TimeoutError,
+                        URLError,
+                        ConnectionError,
+                        HTTPException,
+                        SSLError,
+                    ) as error:
+                        if isinstance(error, TimeoutError) or (
+                            isinstance(error, URLError)
+                            and isinstance(error.reason, TimeoutError)
                         ):
-                            raise
-                        raise ModelDownloadLimitError(
-                            "model_download_time_limit", entry["id"]
-                        ) from None
+                            raise ModelDownloadLimitError(
+                                "model_download_time_limit", entry["id"]
+                            ) from None
+                        raise ModelDownloadError("network error", entry["id"]) from None
                     if digest.hexdigest() != entry["sha256"]:
-                        raise ValueError("download SHA-256 mismatch")
+                        raise ModelDownloadError("sha256 mismatch", entry["id"])
                 temporary.replace(path)
                 verified_model(cache, entry)
             finally:
@@ -446,8 +467,10 @@ def main(argv: list[str] | None = None) -> int:
             | ElevenLabsLoggingError,
         ):
             failure += ": " + str(error)
-        elif isinstance(error, ModelDownloadLimitError):
-            failure += ": " + error.reason
+        elif isinstance(error, ModelDownloadError):
+            failure = (
+                f"FAIL server: model download failed: {error.asset} ({error.reason})"
+            )
         print(failure, flush=True)
         return 1
     return 0

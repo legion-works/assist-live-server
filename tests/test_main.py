@@ -11,7 +11,10 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import pytest
@@ -1034,12 +1037,17 @@ def test_app_maps_optional_elevenlabs_logging(tmp_path, monkeypatch, setting):
 
 
 @pytest.mark.parametrize(
-    "kind,path", [("runtime", "models/file.whl"), ("voice", "../escape.onnx")]
+    "kind,path,asset_id",
+    [
+        ("runtime", "models/file.whl", "asset"),
+        ("voice", "../escape.onnx", "asset"),
+        ("voice", "models/file.onnx", "asset\nextra line"),
+    ],
 )
-def test_startup_refuses_runtime_wheels_and_path_escape(tmp_path, kind, path):
+def test_startup_refuses_invalid_download_plan(tmp_path, kind, path, asset_id):
     pin = "a" * 40
     record = {
-        "id": "asset",
+        "id": asset_id,
         "kind": kind,
         "download": "startup",
         "status": "included",
@@ -1053,7 +1061,7 @@ def test_startup_refuses_runtime_wheels_and_path_escape(tmp_path, kind, path):
         "assets": [record],
         "download_plan": [
             {
-                "id": "asset",
+                "id": asset_id,
                 "url": record["url"],
                 "sha256": record["sha256"],
                 "path": path,
@@ -1103,7 +1111,7 @@ def test_startup_download_checks_bytes_and_supplies_provider_basename(
         startup, "urlopen", lambda *args, **kwargs: io.BytesIO(b"wrong")
     )
     fresh = tmp_path / "fresh"
-    with pytest.raises(ValueError, match="download SHA-256 mismatch"):
+    with pytest.raises(ValueError, match="sha256 mismatch"):
         fetch_plan(fresh, document, download=True)
     assert not (fresh / "models/file.onnx").exists()
     assert list((fresh / "models").iterdir()) == []
@@ -1146,24 +1154,88 @@ def test_largest_download_budget_allows_slow_link(tmp_path, monkeypatch, past_li
         assert target.read_bytes() == data
 
 
-def test_local_startup_prints_wrapped_download_timeout(tmp_path, monkeypatch, capsys):
-    from urllib.error import URLError
-
+@pytest.mark.parametrize("argv", [[], ["--fetch-models"]], ids=["start", "fetch"])
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        (404, "HTTP 404"),
+        (503, "HTTP 503"),
+        ("connection", "network error"),
+        ("body", "network error"),
+        ("size", "model_download_bytes_limit"),
+        ("timeout", "model_download_time_limit"),
+        ("digest", "sha256 mismatch"),
+    ],
+)
+def test_cli_reports_model_download_failure(
+    tmp_path, monkeypatch, capsys, argv, fault, reason
+):
     import assist_live_server.__main__ as startup
+    from assist_live_server.config import ProviderFactory
 
     for name, value in {
         **environment(tmp_path),
         "ASSIST_LIVE_STT_PROVIDER": "parakeet",
         "ASSIST_LIVE_DOWNLOAD_MODELS": "true",
     }.items():
-        monkeypatch.setenv(name, value)
+        if name.startswith("ASSIST_LIVE_"):
+            monkeypatch.setenv(name, value)
 
-    def timeout(*args, **kwargs):
-        raise URLError(TimeoutError("synthetic download failure"))
-
-    monkeypatch.setattr(startup, "urlopen", timeout)
-    assert startup.main([]) == 1
-    assert capsys.readouterr().out == (
-        "FAIL server: startup configuration or model check failed: "
-        "model_download_time_limit\n"
+    pin = "a" * 40
+    entry = {
+        "id": "test-model",
+        "url": f"https://example.com/{pin}/file?example=value",
+        "path": "models/file.onnx",
+        "sha256": hashlib.sha256(b"good").hexdigest(),
+        "bytes": 4,
+    }
+    asset = dict(
+        entry,
+        kind="model",
+        download="startup",
+        status="included",
+        revision=pin,
+        paths=[entry["path"]],
+        components=[],
     )
+    document = {"assets": [asset], "download_plan": [entry]}
+    monkeypatch.setattr(startup, "load_asset_manifest", lambda path=None: document)
+
+    class Interrupted(io.BytesIO):
+        def read1(self, size):
+            raise IncompleteRead(b"synthetic response data")
+
+    detail = "synthetic download detail\nsecond line"
+    http_error = None
+    if isinstance(fault, int):
+        headers = Message()
+        headers["X-Example"] = "synthetic header value"
+        http_error = HTTPError(entry["url"], fault, detail, headers, io.BytesIO())
+
+    def urlopen(url, *, timeout):
+        assert url == entry["url"]
+        if http_error is not None:
+            raise http_error
+        if fault == "connection":
+            raise URLError(detail)
+        if fault == "timeout":
+            raise URLError(TimeoutError(detail))
+        if fault == "body":
+            return Interrupted()
+        return io.BytesIO(b"too long" if fault == "size" else b"bad!")
+
+    async def unexpected_load(*args, **kwargs):
+        pytest.fail("server reached provider setup after a failed download")
+
+    monkeypatch.setattr(startup, "urlopen", urlopen)
+    monkeypatch.setattr(ProviderFactory, "load", unexpected_load)
+    try:
+        assert startup.main(argv) == 1
+    finally:
+        if http_error is not None:
+            http_error.close()
+    assert capsys.readouterr() == (
+        f"FAIL server: model download failed: test-model ({reason})\n",
+        "",
+    )
+    assert list((tmp_path / "cache/models").iterdir()) == []

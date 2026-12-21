@@ -383,6 +383,7 @@ Each download goes to its canonical cache path. A checked `hard link` also suppl
 The same SHA-256 check applies to files in the cache.
 
 Use `assist-live-server --fetch-models` to prepare the selected downloads without starting the service.
+If a model download stops startup or `--fetch-models`, the failure line gives the asset ID and the cause.
 
 Use `assist-live-server --healthcheck` for the `/health` check on loopback.
 That check reads a token from the private registry, or uses the unauthenticated response when the registry is empty.
