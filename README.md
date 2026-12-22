@@ -10,6 +10,8 @@ The root `repository.yaml` identifies the HA app repository.
 
 **Public alpha: `0.1.0-alpha.3`.** Install the standalone server with Docker Compose.
 
+**The minimum version for a new installation is `0.1.0-alpha.4`.** Since 2026-12-20, versions `0.1.0-alpha.1` to `0.1.0-alpha.3` cannot download the speech model on a new host.
+
 The server supplies timing storage, turn detection, STT, and TTS. The client supplies the integration's protocol interface.
 
 ## Install with Docker Compose

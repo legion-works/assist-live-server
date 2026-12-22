@@ -259,6 +259,9 @@ The heartbeat measurements check event-loop response with this workload. They do
 
 `ParakeetProvider.load(cache)` loads only local files with the manifest's pinned SHA-256 values.
 It checks the four model files against the benchmark and download records before it loads the runtime.
+
+The manifest pins upstream revision `adf8a747f5575a5305f17542fba5c695b2adea18`. The research records name the previous revision, `0bbb45a3365852604aef28b538a8f066f4ccaa85`. The files have the same SHA-256 values at the two revisions.
+
 The shared turn-model loader supplies the cache-boundary and hash checks.
 There is no provider download path. Keep model files external to the repository.
 See [third-party notices](../../THIRD_PARTY_NOTICES.md) for the CC-BY-4.0 attribution.

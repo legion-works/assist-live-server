@@ -3,7 +3,8 @@
 ## Parakeet local compatible STT
 
 The local compatible default is `nvidia/parakeet-tdt-0.6b-v2`.
-It uses the ONNX conversion at revision `0bbb45a3365852604aef28b538a8f066f4ccaa85`.
+It uses the ONNX conversion at revision `adf8a747f5575a5305f17542fba5c695b2adea18`.
+On 2026-12-20, the upstream repository rewrote its history. The files moved from revision `0bbb45a3365852604aef28b538a8f066f4ccaa85` to this revision. Their SHA-256 values did not change.
 The weights use CC-BY-4.0, not the project Apache-2.0 license.
 
 ```text
@@ -15,8 +16,8 @@ The project does not change those bytes.
 The repository has no model bytes. The download plan records each selected file.
 
 - Initial model: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
-- ONNX model: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/tree/0bbb45a3365852604aef28b538a8f066f4ccaa85
-- License statement: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/blob/0bbb45a3365852604aef28b538a8f066f4ccaa85/README.md
+- ONNX model: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/tree/adf8a747f5575a5305f17542fba5c695b2adea18
+- License statement: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/blob/adf8a747f5575a5305f17542fba5c695b2adea18/README.md
 - License text: https://creativecommons.org/licenses/by/4.0/legalcode.en
 
 The pinned README states:
