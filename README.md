@@ -8,7 +8,7 @@ The project has three deliverables:
 
 The root `repository.yaml` identifies the HA app repository.
 
-**Public alpha: `0.1.0-alpha.3`.** Install the standalone server with Docker Compose.
+**Public alpha: `0.1.0-alpha.4`.** Install the standalone server with Docker Compose.
 
 **The minimum version for a new installation is `0.1.0-alpha.4`.** Since 2026-12-20, versions `0.1.0-alpha.1` to `0.1.0-alpha.3` cannot download the speech model on a new host.
 
@@ -21,7 +21,7 @@ Save this file as `compose.yaml` in a new directory on a Docker host:
 ```yaml
 services:
   server:
-    image: ghcr.io/legion-works/assist-live-server:0.1.0-alpha.3
+    image: ghcr.io/legion-works/assist-live-server:0.1.0-alpha.4
     ports:
       - "127.0.0.1:8099:8099"
     environment:
@@ -149,17 +149,17 @@ Run `docker compose down` to stop the server and remove its container. This keep
 To pin this release, replace the `image` value with:
 
 ```yaml
-image: ghcr.io/legion-works/assist-live-server@sha256:7d21ae9ea8650bafc40f24ac7f08488d8f26ce43e1d99327906a217b40e61fa4
+image: ghcr.io/legion-works/assist-live-server@sha256:bb29513bc0c83fe4dccac7c89c74c1c2e4113db7cefd6a635fb6dd319c7b6246
 ```
 
 This is the image index digest, not a platform manifest digest or a local image ID. To look up the digest for the tag, run:
 
 ```sh
-docker buildx imagetools inspect ghcr.io/legion-works/assist-live-server:0.1.0-alpha.3
+docker buildx imagetools inspect ghcr.io/legion-works/assist-live-server:0.1.0-alpha.4
 ```
 
 See [source for the container images](docs/corresponding-source.md).
-Download `SHA256SUMS` and your platform archive from the [source bundles for this release](https://github.com/legion-works/assist-live-server/releases/tag/server-v0.1.0-alpha.3).
+Download `SHA256SUMS` and your platform archive from the [source bundles for this release](https://github.com/legion-works/assist-live-server/releases/tag/server-v0.1.0-alpha.4).
 Put the two files in the same directory. To check the `amd64` service archive, run:
 
 ```sh
