@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import shutil
 import socket
 import ssl
@@ -497,7 +498,23 @@ def test_dns_retry_is_once_and_never_for_numeric_host(monkeypatch, host):
     asyncio.run(run())
 
 
+@pytest.fixture
+def ipv6_loopback():
+    """Skip on a host without ::1, but not in CI.
+
+    A bind failure in TestServer leaves its socket open. A later test then fails.
+    """
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip("no IPv6 loopback address")
+
+
 @pytest.mark.parametrize("numeric", [False, True])
+@pytest.mark.usefixtures("ipv6_loopback")
 def test_ipv6_family_and_literal_url(monkeypatch, turn_id, numeric):
     async def run():
         async with service(turn_id, address="::1") as (server, requests):
