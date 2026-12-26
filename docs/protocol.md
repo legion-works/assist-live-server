@@ -1130,6 +1130,8 @@ These objects equal the `event` values in subscriptions and exports. Quality and
 - `complete`: the store has a playback pair and all necessary events.
 - `incomplete`: the turn ended without all the necessary events. This status does not mean that the user heard no reply.
 
+A satellite with standard firmware sends no device events. Thus, the server gets no playback pair, and each turn of such a satellite ends as `incomplete`.
+
 For a voice turn, the server uses the earliest available reply marker by event time.
 This marker is `stt_final_received`, an integration fallback `stt_final`, HA state `responding`, or a `tts_*` event.
 `playback_start` must be after the marker. It cannot be before the turn opens.
