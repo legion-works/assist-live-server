@@ -169,7 +169,8 @@ grep '  service-amd64-source\.tar\.gz$' SHA256SUMS | sha256sum -c -
 ## Satellite firmware
 
 The server operates with the standard firmware of an Assist satellite. No special firmware is necessary.
-The ESPHome firmware of this project is optional. It only adds the device times to the turn records: wake, microphone, and playback.
+The project archived its optional [ESPHome firmware](https://github.com/legion-works/assist-live-esphome) on 2026-12-30. That firmware only added the device times to the turn records: wake, microphone, and playback.
+
 Without these times, a turn record has the status `incomplete`, also when the user heard the reply. The reason is usually `timeout` or `newer_open`. See [turn status](docs/protocol.md#turn-status).
 
 ## Alpha limits
